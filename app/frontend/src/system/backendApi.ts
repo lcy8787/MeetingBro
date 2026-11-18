@@ -1,6 +1,6 @@
-// Thin fetch wrappers over the backend's read-only/validation endpoints.
+// Fetch wrappers for the backend's HTTP API.
 
-import type { ExportMeetingInput, ExportMeetingResponse, ExportRequestResult, FinalSummaryJob, Note, ReportRevision, SummarySnapshot, TranscriptSegment } from "../types";
+import type { ExportMeetingInput, ExportMeetingResponse, ExportRequestResult, FinalSummaryJob, LanguageCode, Note, ReportRevision, SummarySnapshot, TranscriptSegment } from "../types";
 
 function httpBase(): string {
   return window.meetingbro?.backendHttp ?? "http://127.0.0.1:8765";
@@ -68,11 +68,49 @@ export interface MeetingListItem {
   preferred_summary_language: string;
   segment_count: number;
   title: string | null;
+  source_filename: string | null;
 }
 
 export async function fetchMeetings(limit = 100): Promise<MeetingListItem[]> {
   const res = await fetch(`${httpBase()}/meetings?limit=${limit}`);
   if (!res.ok) throw new Error(`meetings ${res.status}`);
+  return res.json();
+}
+
+const MAX_TEXT_FILE_BYTES = 256 * 1024;
+const TEXT_IMPORT_ERRORS: Record<string, string> = {
+  invalid_text_file_type: "Choose a TXT or Markdown (.md) file.",
+  empty_text_file: "The text file is empty.",
+  text_file_too_large: "The text file exceeds the 256 KB limit.",
+  invalid_text_file_content: "Could not read the file. Save it as UTF-8 or UTF-16 with a byte order mark and try again.",
+};
+
+export async function importTextFile(file: File, language: LanguageCode): Promise<MeetingListItem> {
+  if (!/\.(txt|md)$/i.test(file.name)) throw new Error(TEXT_IMPORT_ERRORS.invalid_text_file_type);
+  if (file.size > MAX_TEXT_FILE_BYTES) throw new Error(TEXT_IMPORT_ERRORS.text_file_too_large);
+
+  let text: string;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le"
+      : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
+    text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(TEXT_IMPORT_ERRORS.invalid_text_file_content);
+  }
+  if (!text.trim()) throw new Error(TEXT_IMPORT_ERRORS.empty_text_file);
+
+  const failed = "Could not import the text file. Please try again.";
+  const res = await fetch(`${httpBase()}/imports/text`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename: file.name, text, language }),
+  }).catch(() => { throw new Error(failed); });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    const code = body?.detail;
+    throw new Error(typeof code === "string" && Object.hasOwn(TEXT_IMPORT_ERRORS, code) ? TEXT_IMPORT_ERRORS[code] : failed);
+  }
   return res.json();
 }
 

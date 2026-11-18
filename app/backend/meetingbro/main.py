@@ -32,6 +32,7 @@ from .schemas import (
     ErrorPayload,
     ExportMeetingRequest,
     ExportMeetingResponse,
+    ImportTextRequest,
     LanguageCode,
     MeetingListItem,
     Note,
@@ -54,6 +55,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "meetingbro.db"
 DEFAULT_EXPORT_ROOT = PROJECT_ROOT / "exports"
+MAX_TEXT_IMPORT_BYTES = 256 * 1024
+TEXT_IMPORT_SEGMENT_CHARS = 8_000
 DEFAULT_DIARIZATION_MODEL = (
     PROJECT_ROOT / "models" / "speaker-embedding" / "3dspeaker_campplus_sv_zh-cn_16k-common.onnx"
 )
@@ -676,6 +679,64 @@ async def create_note(req: CreateNoteRequest) -> Note:
     return note
 
 
+def _split_import_text(text: str):
+    start = 0
+    while start < len(text):
+        end = min(len(text), start + TEXT_IMPORT_SEGMENT_CHARS)
+        if end < len(text):
+            # Prefer a line boundary near the end without losing any whitespace.
+            boundary = text.rfind("\n", start + TEXT_IMPORT_SEGMENT_CHARS // 2, end)
+            if boundary != -1:
+                end = boundary + 1
+        yield text[start:end]
+        start = end
+
+
+@app.post("/imports/text", response_model=MeetingListItem, status_code=201)
+async def import_text(req: ImportTextRequest) -> MeetingListItem:
+    filename = req.filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if "\x00" in filename or len(filename) > 255 or Path(filename).suffix.lower() not in {".txt", ".md"}:
+        raise HTTPException(status_code=422, detail="invalid_text_file_type")
+    try:
+        byte_count = len(req.text.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise HTTPException(status_code=422, detail="invalid_text_file_content") from exc
+    if byte_count > MAX_TEXT_IMPORT_BYTES:
+        raise HTTPException(status_code=413, detail="text_file_too_large")
+    text = req.text.removeprefix("\ufeff")
+    if "\x00" in text:
+        raise HTTPException(status_code=422, detail="invalid_text_file_content")
+    if not text.strip():
+        raise HTTPException(status_code=422, detail="empty_text_file")
+
+    meeting_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    segments = [
+        TranscriptSegment(
+            id=str(uuid.uuid4()),
+            meeting_id=meeting_id,
+            start_time=0,
+            end_time=0,
+            text=part,
+            original_language="unknown",
+            confidence=1,
+            created_at=now,
+            sequence=sequence,
+        )
+        for sequence, part in enumerate(_split_import_text(text), 1)
+    ]
+    await app.state.final_summary_worker.enqueue_text_import(segments, filename, req.language)
+    return MeetingListItem(
+        id=meeting_id,
+        started_at=now,
+        ended_at=now,
+        preferred_summary_language=req.language,
+        segment_count=len(segments),
+        title=filename,
+        source_filename=filename,
+    )
+
+
 @app.get("/meetings", response_model=list[MeetingListItem])
 async def list_meetings_endpoint(
     limit: int = Query(default=100, ge=1, le=500),
@@ -685,7 +746,8 @@ async def list_meetings_endpoint(
     items: list[MeetingListItem] = []
     for m in storage.list_meetings(limit=limit):
         first_text = str(m.get("first_text") or "").strip()
-        title = str(m.get("report_title") or "").strip() or (first_text[:80] if first_text else None)
+        filename = m.get("source_filename")
+        title = str(m.get("report_title") or filename or "").strip() or (first_text[:80] if first_text else None)
         items.append(
             MeetingListItem(
                 id=str(m["id"]),
@@ -694,6 +756,7 @@ async def list_meetings_endpoint(
                 preferred_summary_language=str(m["preferred_summary_language"]),
                 segment_count=int(m["segment_count"] or 0),
                 title=title,
+                source_filename=str(filename) if filename is not None else None,
             )
         )
     return items
@@ -760,6 +823,9 @@ async def retry_final_summary_job(meeting_id: str) -> dict:
         raise HTTPException(status_code=404, detail="final summary job not found")
     if job['status'] != 'failed':
         raise HTTPException(status_code=409, detail="only failed jobs can be retried")
+    lock = getattr(app.state, "report_locks", {}).get(meeting_id)
+    if lock is not None and lock.locked() and (storage.get_meeting(meeting_id) or {}).get("source_filename"):
+        raise HTTPException(status_code=409, detail="A summary is already being generated for this meeting")
     result = await app.state.final_summary_worker.enqueue(meeting_id, job['language'], job['vocabulary'])
     return {key: value for key, value in result.items() if key != "vocabulary"}
 
@@ -781,6 +847,10 @@ async def generate_meeting_report(meeting_id: str) -> ReportRevision:
         language = meeting.get("preferred_summary_language")
         if language not in ("zh", "en", "de"):
             language = "en"
+        if meeting.get("source_filename"):
+            job = storage.get_final_summary_job(meeting_id)
+            if job is not None and job["status"] in {"queued", "running"}:
+                raise HTTPException(status_code=409, detail="A summary is already being generated for this meeting")
         client = OpenAICompatibleClient.from_env()
         if client is None:
             raise HTTPException(status_code=503, detail="No summary model is configured. Open model settings to configure one; only the transcript is available.")

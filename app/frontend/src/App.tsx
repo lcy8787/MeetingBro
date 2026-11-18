@@ -1,7 +1,7 @@
 import { t, useI18n } from "./i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import type { ExportMeetingResponse, TranscriptSegment } from "./types";
+import type { ExportMeetingResponse, LanguageCode, TranscriptSegment } from "./types";
 import { useSessionSocket } from "./session/useSessionSocket";
 import type { ExportMeetingInput } from "./session/useSessionSocket";
 import { useBackendStatus } from "./system/useBackendStatus";
@@ -217,7 +217,7 @@ export default function App() {
     const timer = window.setInterval(refresh, 3000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, []);
-  const [summaryLanguage, setSummaryLanguage] = useState("zh");
+  const [summaryLanguage, setSummaryLanguage] = useState<LanguageCode>("zh");
   const [subtitleLanguage, setSubtitleLanguage] = useState("off");
   const [runtimeProfile, setRuntimeProfile] = useState("balanced");
   const [vocabulary, setVocabulary] = useState("");
@@ -1007,7 +1007,7 @@ export default function App() {
             </label>
             <label className="settings-field">
               <span>{t("Summary language")}</span>
-              <select value={summaryLanguage} onChange={(e) => setSummaryLanguage(e.target.value)}>
+              <select value={summaryLanguage} onChange={(e) => setSummaryLanguage(e.target.value as LanguageCode)}>
                 <option value="en">{t("English")}</option>
                 <option value="zh">{t("Traditional Chinese")}</option>
                 <option value="de">{t("Deutsch")}</option>
@@ -1473,7 +1473,7 @@ export default function App() {
     <RecorderView ready={backend.isReady} active={sessionEnabled} state={state} meetingId={meetingId} elapsed={elapsedSeconds} audioLevel={audioLevel}
       segments={segments} summary={latestByType.final_summary ?? cumulative ?? rolling} report={liveReport} finalJob={finalJob}
       error={lastError} errorCode={lastErrorCode} feedback={actionFeedback ?? bookmarkFeedback}
-      summaryOnly={summaryOnlyMode} liveTranscript={liveTranscript}
+      summaryLanguage={summaryLanguage} summaryOnly={summaryOnlyMode} liveTranscript={liveTranscript}
       liveExtras={null}
       onStart={handleStartSession} onPause={pauseSession} onResume={resumeSession}
       onStop={() => { stopSession(); setSessionEnabled(false); }}

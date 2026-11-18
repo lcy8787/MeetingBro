@@ -82,10 +82,20 @@ _SCRIPT = """
 
 
 def _evidence(ids: Sequence[str], sources: dict[str, TranscriptSegment]) -> str:
-    evidence = ''.join(f'<blockquote><small>{escape(sources[key].speaker_id or "")} · '
-                       f'{int(sources[key].start_time // 60)}:{int(sources[key].start_time % 60):02d}</small>'
-                       f'<p>{escape(sources[key].text)}</p></blockquote>' for key in dict.fromkeys(ids) if key in sources)
-    return f'<details class="evidence"><summary>Transcript sources / 逐字稿來源</summary>{evidence}</details>' if evidence else ''
+    evidence = []
+    imported = False
+    for key in dict.fromkeys(ids):
+        segment = sources.get(key)
+        if segment is None:
+            continue
+        if segment.source_filename:
+            imported = True
+            label = escape(segment.source_filename)
+        else:
+            label = f'{escape(segment.speaker_id or "")} · {int(segment.start_time // 60)}:{int(segment.start_time % 60):02d}'
+        evidence.append(f'<blockquote><small>{label}</small><p>{escape(segment.text)}</p></blockquote>')
+    title = 'Text source / 文字檔來源' if imported else 'Transcript sources / 逐字稿來源'
+    return f'<details class="evidence"><summary>{title}</summary>{"".join(evidence)}</details>' if evidence else ''
 
 
 def _table(block: ReportBlock, sources: dict[str, TranscriptSegment]) -> str:

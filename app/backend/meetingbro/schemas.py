@@ -42,6 +42,7 @@ class TranscriptSegment(BaseModel):
     status: Literal["partial", "final"] = "final"
     revision: int = Field(default=1, ge=1)
     sequence: Optional[int] = Field(default=None, ge=1)
+    source_filename: Optional[str] = Field(default=None, exclude=True)
 
 
 class SummarySnapshot(BaseModel):
@@ -210,6 +211,13 @@ class MeetingListItem(BaseModel):
     preferred_summary_language: str = "en"
     segment_count: int = 0
     title: Optional[str] = None
+    source_filename: Optional[str] = None
+
+
+class ImportTextRequest(BaseModel):
+    filename: str
+    text: str
+    language: LanguageCode = "zh"
 
 
 class SessionStatePayload(BaseModel):

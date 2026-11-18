@@ -146,6 +146,9 @@ class Storage:
                 self._conn.execute("ALTER TABLE final_summary_jobs ADD COLUMN error_code TEXT")
                 self._conn.execute("ALTER TABLE final_summary_jobs ADD COLUMN error_location TEXT")
                 self._conn.execute("INSERT INTO meetingbro_migrations(version) VALUES (5)")
+            if not self._conn.execute("SELECT 1 FROM meetingbro_migrations WHERE version = 6").fetchone():
+                self._conn.execute("ALTER TABLE meetings ADD COLUMN source_filename TEXT")
+                self._conn.execute("INSERT INTO meetingbro_migrations(version) VALUES (6)")
             self._conn.commit()
         except Exception:
             self._conn.rollback()
@@ -195,18 +198,23 @@ class Storage:
                                document=ReportDocument.model_validate_json(r[4]),
                                created_at=datetime.fromisoformat(r[5])) for r in rows]
 
-    def queue_final_summary(self, job_id: str, meeting_id: str, language: str, vocabulary: str | None) -> dict:
+    def _queue_final_summary(self, job_id: str, meeting_id: str, language: str, vocabulary: str | None) -> None:
         now = _iso(_utc_now())
+        self._conn.execute(
+            """INSERT INTO final_summary_jobs
+                (id, meeting_id, status, language, vocabulary, created_at, updated_at)
+                VALUES (?, ?, 'queued', ?, ?, ?, ?)
+                ON CONFLICT(meeting_id) DO UPDATE SET status='queued', language=excluded.language,
+                    vocabulary=excluded.vocabulary, error=NULL, error_code=NULL, error_location=NULL, updated_at=excluded.updated_at
+                WHERE final_summary_jobs.status IN ('failed', 'succeeded')""",
+            (job_id, meeting_id, language, vocabulary, now, now),
+        )
+
+    def queue_final_summary(self, job_id: str, meeting_id: str, language: str, vocabulary: str | None) -> dict:
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
-                self._conn.execute("""INSERT INTO final_summary_jobs
-                    (id, meeting_id, status, language, vocabulary, created_at, updated_at)
-                    VALUES (?, ?, 'queued', ?, ?, ?, ?)
-                    ON CONFLICT(meeting_id) DO UPDATE SET status='queued', language=excluded.language,
-                        vocabulary=excluded.vocabulary, error=NULL, error_code=NULL, error_location=NULL, updated_at=excluded.updated_at
-                    WHERE final_summary_jobs.status IN ('failed', 'succeeded')""",
-                    (job_id, meeting_id, language, vocabulary, now, now))
+                self._queue_final_summary(job_id, meeting_id, language, vocabulary)
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -318,6 +326,19 @@ class Storage:
             )
             self._conn.commit()
 
+    def create_text_import(self, segments: list[TranscriptSegment], filename: str, language: str, job_id: str) -> None:
+        meeting_id = segments[0].meeting_id
+        imported_at = _iso(segments[0].created_at)
+        with self._lock, self._conn:
+            self._conn.execute(
+                """INSERT INTO meetings (id, started_at, ended_at, preferred_summary_language, source_filename)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (meeting_id, imported_at, imported_at, language, filename),
+            )
+            for segment in segments:
+                self._insert_segment(segment)
+            self._queue_final_summary(job_id, meeting_id, language, None)
+
     def end_meeting(self, meeting_id: str) -> None:
         with self._lock:
             self._conn.execute(
@@ -337,7 +358,7 @@ class Storage:
     def get_meeting(self, meeting_id: str) -> Optional[dict[str, str | None]]:
         with self._lock:
             row = self._conn.execute(
-                "SELECT id, started_at, ended_at, preferred_summary_language FROM meetings WHERE id = ?",
+                "SELECT id, started_at, ended_at, preferred_summary_language, source_filename FROM meetings WHERE id = ?",
                 (meeting_id,),
             ).fetchone()
         if row is None:
@@ -347,6 +368,7 @@ class Storage:
             "started_at": row[1],
             "ended_at": row[2],
             "preferred_summary_language": row[3],
+            "source_filename": row[4],
         }
 
     def list_meetings(self, limit: int = 100) -> list[dict[str, object]]:
@@ -366,12 +388,13 @@ class Storage:
                   m.preferred_summary_language,
                   (SELECT COUNT(*) FROM transcript_segments s WHERE s.meeting_id = m.id) AS segment_count,
                   (SELECT s2.text FROM transcript_segments s2 WHERE s2.meeting_id = m.id
-                     ORDER BY s2.start_time ASC LIMIT 1) AS first_text,
+                     AND m.source_filename IS NULL ORDER BY s2.start_time ASC LIMIT 1) AS first_text,
                   (SELECT json_extract(r.document, '$.title') FROM report_revisions r
                      WHERE r.meeting_id = m.id AND r.report_type = 'meeting'
                        AND json_extract(r.document, '$.generation_method') = 'llm'
                        AND trim(COALESCE(json_extract(r.document, '$.title'), '')) != ''
-                     ORDER BY r.created_at DESC, r.revision DESC, r.rowid DESC LIMIT 1) AS report_title
+                     ORDER BY r.created_at DESC, r.revision DESC, r.rowid DESC LIMIT 1) AS report_title,
+                  m.source_filename
                 FROM meetings m
                 ORDER BY m.started_at DESC
                 LIMIT ?
@@ -387,6 +410,7 @@ class Storage:
                 "segment_count": r[4],
                 "first_text": r[5],
                 "report_title": r[6],
+                "source_filename": r[7],
             }
             for r in rows
         ]
@@ -399,37 +423,40 @@ class Storage:
             self._conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
             self._conn.commit()
 
-    def insert_segment(self, seg: TranscriptSegment) -> None:
+    def _insert_segment(self, seg: TranscriptSegment) -> None:
         if seg.status != "final":
             raise ValueError("Only final transcript segments may be persisted")
+        self._conn.execute(
+            """
+            INSERT INTO transcript_segments
+                (id, meeting_id, start_time, end_time, text, original_language, speaker_id, confidence, quality, translations, created_at, revision, sequence)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET start_time=excluded.start_time, end_time=excluded.end_time,
+                text=excluded.text, original_language=excluded.original_language, speaker_id=excluded.speaker_id,
+                confidence=excluded.confidence, quality=excluded.quality, translations=excluded.translations,
+                created_at=excluded.created_at, revision=excluded.revision, sequence=excluded.sequence
+            WHERE excluded.meeting_id = transcript_segments.meeting_id AND excluded.revision > transcript_segments.revision
+            """,
+            (
+                seg.id,
+                seg.meeting_id,
+                seg.start_time,
+                seg.end_time,
+                seg.text,
+                seg.original_language,
+                seg.speaker_id,
+                seg.confidence,
+                seg.quality,
+                json.dumps(dict(seg.translations)),
+                _iso(seg.created_at),
+                seg.revision,
+                seg.sequence,
+            ),
+        )
+
+    def insert_segment(self, seg: TranscriptSegment) -> None:
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO transcript_segments
-                    (id, meeting_id, start_time, end_time, text, original_language, speaker_id, confidence, quality, translations, created_at, revision, sequence)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET start_time=excluded.start_time, end_time=excluded.end_time,
-                    text=excluded.text, original_language=excluded.original_language, speaker_id=excluded.speaker_id,
-                    confidence=excluded.confidence, quality=excluded.quality, translations=excluded.translations,
-                    created_at=excluded.created_at, revision=excluded.revision, sequence=excluded.sequence
-                WHERE excluded.meeting_id = transcript_segments.meeting_id AND excluded.revision > transcript_segments.revision
-                """,
-                (
-                    seg.id,
-                    seg.meeting_id,
-                    seg.start_time,
-                    seg.end_time,
-                    seg.text,
-                    seg.original_language,
-                    seg.speaker_id,
-                    seg.confidence,
-                    seg.quality,
-                    json.dumps(dict(seg.translations)),
-                    _iso(seg.created_at),
-                    seg.revision,
-                    seg.sequence,
-                ),
-            )
+            self._insert_segment(seg)
             self._conn.commit()
 
     def delete_segment(self, segment_id: str) -> None:
@@ -449,8 +476,11 @@ class Storage:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT id, meeting_id, start_time, end_time, text, original_language, speaker_id, confidence, quality, translations, created_at, revision, sequence
-                FROM transcript_segments WHERE meeting_id = ? ORDER BY start_time ASC, sequence ASC, id ASC
+                SELECT s.id, s.meeting_id, s.start_time, s.end_time, s.text, s.original_language,
+                       s.speaker_id, s.confidence, s.quality, s.translations, s.created_at, s.revision,
+                       s.sequence, m.source_filename
+                FROM transcript_segments s LEFT JOIN meetings m ON m.id = s.meeting_id
+                WHERE s.meeting_id = ? ORDER BY s.start_time ASC, s.sequence ASC, s.id ASC
                 """,
                 (meeting_id,),
             ).fetchall()
@@ -469,6 +499,7 @@ class Storage:
                 created_at=datetime.fromisoformat(r[10]),
                 revision=r[11],
                 sequence=r[12],
+                source_filename=r[13],
             )
             for r in rows
         ]

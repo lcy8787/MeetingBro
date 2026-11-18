@@ -12,7 +12,7 @@ from typing import Callable
 from ..reports.live import update_live_report
 from ..reports.generator import ReportGenerationError, generate_report
 from ..llm.openai_compatible import OpenAICompatibleClient
-from ..schemas import ReportRevision
+from ..schemas import ReportRevision, TranscriptSegment
 from ..resources.coordinator import InferenceCoordinator
 from ..schemas import SummarySnapshot
 from ..storage.db import Storage
@@ -81,6 +81,10 @@ class FinalSummaryWorker:
         job = self.storage.queue_final_summary(str(uuid.uuid4()), meeting_id, language, vocabulary)
         self._wake.set()
         return job
+
+    async def enqueue_text_import(self, segments: list[TranscriptSegment], filename: str, language: str) -> None:
+        await asyncio.to_thread(self.storage.create_text_import, segments, filename, language, str(uuid.uuid4()))
+        self._wake.set()
 
     async def _run(self) -> None:
         while True:

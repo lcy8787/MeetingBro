@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import { t, uiLocale, useI18n } from "../i18n";
-import { deleteMeeting, exportMeetingById, retryFinalSummaryJob, SummaryGenerationError } from "../system/backendApi";
-import type { FinalSummaryJob, ReportRevision, SessionState, SummarySnapshot, TranscriptSegment } from "../types";
+import { deleteMeeting, exportMeetingById, importTextFile, retryFinalSummaryJob, SummaryGenerationError } from "../system/backendApi";
+import type { FinalSummaryJob, LanguageCode, ReportRevision, SessionState, SummarySnapshot, TranscriptSegment } from "../types";
 import { ReportView } from "./ReportView";
 import { blockText } from "./reportComponents";
 import { AudioLevelMeter } from "./AudioLevelMeter";
@@ -29,6 +29,7 @@ interface RecorderProps {
   feedback: NoticeFeedback | null;
   liveTranscript: ReactNode;
   liveExtras: ReactNode;
+  summaryLanguage: LanguageCode;
   summaryOnly?: boolean;
   onStart: () => void;
   onPause: () => void;
@@ -141,7 +142,7 @@ export function RecorderView(props: RecorderProps) {
   const viewedId = selectedId ?? currentId;
   const isLive = viewingCurrent && props.active;
   const savedId = isLive ? null : viewedId;
-  const history = useRecordingHistory(props.ready, drawer, props.active, currentId, savedId, savedId === currentId && !!currentId);
+  const history = useRecordingHistory(props.ready, drawer || !!savedId, props.active, currentId, savedId, savedId === currentId && !!currentId);
   const { detail } = history;
   const generation = useSummaryGeneration(currentId, props.active && props.state === "running", props.segments, props.report);
   useEffect(() => {
@@ -154,6 +155,8 @@ export function RecorderView(props: RecorderProps) {
   const [tab, setTab] = useState<Tab>("summary");
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const textFileInput = useRef<HTMLInputElement>(null);
   const [deleteError, setDeleteError] = useState("");
   const [contextMenu, setContextMenu] = useState<{ id: string; title: string; x: number; y: number } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null);
@@ -224,6 +227,7 @@ export function RecorderView(props: RecorderProps) {
   }, []);
 
   const item = history.list?.find(row => row.id === viewedId);
+  const imported = !!item?.source_filename;
   const previousJob = savedId ? detail?.job : props.finalJob;
   const generatedReport = viewedId ? generation.reports[viewedId] : null;
   const latestReport = newestReport([
@@ -238,6 +242,7 @@ export function RecorderView(props: RecorderProps) {
   useEffect(() => setSelectedVersion(""), [viewedId, latestReport?.created_at]);
   const viewedTitle = (report?.report_type === "meeting" ? report.document.title : "") || item?.title;
   const job = previousJob?.status === "failed" && report && report.created_at > previousJob.updated_at ? null : previousJob;
+  const jobPending = job?.status === "queued" || job?.status === "running";
   useEffect(() => {
     if (props.finalJob?.meeting_id === currentId && props.finalJob?.status === "failed") generation.setAutomatic(false);
   }, [props.finalJob?.id, props.finalJob?.status, props.finalJob?.updated_at, currentId, generation.setAutomatic]);
@@ -260,7 +265,7 @@ export function RecorderView(props: RecorderProps) {
   };
   const copy = () => run(async () => {
     let text = summary?.content ?? "";
-    if (tab === "transcript") text = transcript.map(segment => segment.text).join("\n");
+    if (tab === "transcript") text = transcript.map(segment => segment.text).join(imported ? "" : "\n");
     else if (report) text = reportText(report);
     await navigator.clipboard.writeText(text);
     setNotice({ text: t("Copied"), type: "success" });
@@ -290,6 +295,24 @@ export function RecorderView(props: RecorderProps) {
     setSelectedId(id);
     setMobileDrawer(false);
   };
+  const handleTextFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file || importing) return;
+    setImporting(true);
+    setNotice(null);
+    try {
+      const meeting = await importTextFile(file, props.summaryLanguage);
+      select(meeting.id);
+      setTab("summary");
+      history.refreshList();
+    } catch (error) {
+      setMobileDrawer(false);
+      setNotice({ text: t((error as Error).message), type: "error" });
+    } finally {
+      setImporting(false);
+    }
+  };
   const settings = () => { setMobileDrawer(false); props.onSettings(); };
   const start = () => { setMobileDrawer(false); props.onStart(); };
   const transport = <div className="mb-transport">
@@ -307,9 +330,14 @@ export function RecorderView(props: RecorderProps) {
       </div>
       <h1>{t("AI recorder")}</h1>
       {props.active ? <><div className="mb-record-status">{sessionTitle} · {clock(props.elapsed)} <AudioLevelMeter level={props.audioLevel} running={props.state === "running"} /></div>{transport}</>
-        : <button type="button" className="mb-start" onClick={start} disabled={!props.ready}>
+        : <button type="button" className="mb-start" onClick={start} disabled={!props.ready || importing}>
           <span className="mb-mic" aria-hidden="true" />{t("Start recording")}
         </button>}
+      <button type="button" className="mb-text-import" onClick={() => textFileInput.current?.click()}
+        disabled={!props.ready || importing} aria-busy={importing}>
+        <span aria-hidden="true" className="mb-page-icon" />{t(importing ? "Importing text file…" : "Import text file")}
+      </button>
+      <input ref={textFileInput} type="file" accept=".txt,.md" onChange={event => void handleTextFile(event)} hidden />
     </div>
     <div className="mb-history-title">{t("Recording history")}</div>
     {props.active && <button className="mb-history-item mb-current" aria-current={viewingCurrent ? "true" : undefined}
@@ -365,15 +393,17 @@ export function RecorderView(props: RecorderProps) {
       <div className="mb-scroll" ref={scroll}>
         {tab === "summary" && <div className="mb-summary-controls">
           <div className="mb-summary-controls__actions">
-            <button type="button" className="mb-primary" disabled={busy || generation.busy || loading || !viewedId || !transcript.some(s => !!s.text.trim())}
+            <button type="button" className="mb-primary" disabled={busy || generation.busy || loading || (imported && jobPending) || !viewedId || !transcript.some(s => !!s.text.trim())}
               aria-busy={generation.busy} onClick={() => void generateSummary()}>{t(generation.busy ? "Generating summary…" : "Generate summary")}</button>
-            <label className="mb-summary-auto"><input type="checkbox" role="switch" checked={generation.automatic}
-              onChange={event => generation.setAutomatic(event.target.checked)} />{t("Automatically generate summaries")}</label>
+            {!imported && <label className="mb-summary-auto"><input type="checkbox" role="switch" checked={generation.automatic}
+              onChange={event => generation.setAutomatic(event.target.checked)} />{t("Automatically generate summaries")}</label>}
           </div>
-          <p>{generation.automatic ? t("During recording, check every 5 minutes for the first summary, then update every 10 minutes when the transcript changes. Model API charges may apply.")
-            : t("Automatic updates are off. Use Generate summary for an immediate summary.")}</p>
-          <p>{t("Stopping a recording automatically generates one final summary after the transcript is saved, even when automatic updates are off. Model API charges may apply.")}</p>
-          {generation.busy && <p role="status">{t("The current model request will finish even if automatic summaries are turned off.")}</p>}
+          {!imported && <>
+            <p>{generation.automatic ? t("During recording, check every 5 minutes for the first summary, then update every 10 minutes when the transcript changes. Model API charges may apply.")
+              : t("Automatic updates are off. Use Generate summary for an immediate summary.")}</p>
+            <p>{t("Stopping a recording automatically generates one final summary after the transcript is saved, even when automatic updates are off. Model API charges may apply.")}</p>
+            {generation.busy && <p role="status">{t("The current model request will finish even if automatic summaries are turned off.")}</p>}
+          </>}
           {generation.error && generation.errorMeetingId === viewedId && <SummaryFailureNotice error={generation.error} disabled={busy || generation.busy || loading || !viewedId}
             retry={() => void generateSummary()} settings={props.onModelSettings ?? props.onSettings} />}
         </div>}
@@ -381,7 +411,7 @@ export function RecorderView(props: RecorderProps) {
           <div className="mb-empty-mark"><Wave large /></div>
           <h2>{t("Start a recording")}</h2>
           <p>{t("Your transcript and summary will appear here.")}</p>
-          <button className="mb-primary" type="button" onClick={start} disabled={!props.ready}>{t("Start recording")}</button>
+          <button className="mb-primary" type="button" onClick={start} disabled={!props.ready || importing}>{t("Start recording")}</button>
         </div>}
         {!blank && <div className="mb-document">
           {tab === "transcript" && <header className="mb-doc-heading"><small>{t("Original text")}</small>
@@ -392,7 +422,8 @@ export function RecorderView(props: RecorderProps) {
           {history.detailError && savedId && <p className="mb-status" role="alert">{t("Could not load meeting: {0}", history.detailError)} <button onClick={history.refreshDetail}>{t("Retry")}</button></p>}
           {tab === "transcript" && (isLive ? props.liveTranscript : detail && <section className="mb-transcript">
             {transcript.length === 0 && <p className="mb-status">{t("No transcript for this meeting.")}</p>}
-            {transcript.map(segment => <article key={segment.id}><time>{clock(segment.start_time)}</time>
+            {imported ? <article className="mb-transcript__original">{transcript.map(segment => segment.text).join("")}</article>
+              : transcript.map(segment => <article key={segment.id}><time>{clock(segment.start_time)}</time>
               <div>{segment.text}{Object.entries(segment.translations).filter(([, text]) => text && text !== segment.text).map(([lang, text]) =>
                 <p className="mb-translation" lang={lang} key={lang}>{text}</p>)}</div>
             </article>)}
@@ -415,7 +446,7 @@ export function RecorderView(props: RecorderProps) {
             </label>}
             {report && <ReportView key={versionKey(report)} report={report} transcript={transcript} />}
             {!report && summary && <section className="mb-summary"><h2>{viewedTitle || t("Summary")}</h2><p>{summary.content}</p></section>}
-            {!report && !summary && !history.detailError && <p className="mb-status">{t("No model-generated summary yet. Use Generate summary or enable automatic summaries.")}</p>}
+            {!report && !summary && !history.detailError && !(imported && job) && <p className="mb-status">{t(imported ? "No summary yet." : "No model-generated summary yet. Use Generate summary or enable automatic summaries.")}</p>}
 
           </>}
         </div>}

@@ -59,10 +59,11 @@
   background: #164f4322; color: #fff; font-size: 22px; line-height: 1;
 }
 .mb-brand h1 { margin: 7px 0 14px; font-size: 24px; line-height: 1.1; letter-spacing: -.045em; font-weight: 780; }
-.mb-start, .mb-transport button {
+.mb-start, .mb-text-import, .mb-transport button {
   width: 100%; border: 0; background: #fff; color: #07875e; font-size: 13px; font-weight: 680;
   border-radius: 9px; min-height: 34px; display: flex; gap: 8px; align-items: center; justify-content: center;
 }
+.mb-text-import { margin-top: 7px; background: #e3fff4; color: #067052; }
 .mb-mic { width: 7px; height: 11px; display: inline-block; border-radius: 5px; background: currentColor; position: relative; }
 .mb-mic::before { content: ""; position: absolute; left: -3px; right: -3px; top: 4px; bottom: -3px; border: 1.5px solid currentColor; border-top: 0; border-radius: 0 0 7px 7px; }
 .mb-mic::after { content: ""; position: absolute; width: 1.5px; height: 3px; bottom: -6px; left: 3px; background: currentColor; }
@@ -151,6 +152,7 @@
 .mb-summary h2 { font-size: 21px; margin: 2px 0 17px; }
 .mb-summary p, .mb-transcript article { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
 .mb-transcript article { display: grid; grid-template-columns: 50px minmax(0, 1fr); gap: 10px; padding: 12px 0; }
+.mb-transcript .mb-transcript__original { display: block; }
 .mb-transcript article + article { border-top: 1px dashed var(--line); }
 .mb-transcript time { color: var(--subtle); font-size: 12px; padding-top: 4px; font-variant-numeric: tabular-nums; }
 .mb-translation { color: var(--subtle); font-size: .9em; margin: 5px 0 0; }

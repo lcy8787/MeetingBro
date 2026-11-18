@@ -15,11 +15,16 @@ interface RecordingDetail {
 }
 
 async function readRecording(id: string): Promise<RecordingDetail> {
-  const [transcript, summaries, notes, reports, job] = await Promise.all([
-    fetchMeetingTranscript(id), fetchMeetingSummaries(id), fetchMeetingNotes(id),
-    fetchMeetingReports(id), fetchFinalSummaryJob(id),
+  const [transcript, notes, final] = await Promise.all([
+    fetchMeetingTranscript(id), fetchMeetingNotes(id),
+    fetchFinalSummaryJob(id).then(async job => {
+      // Read the artifacts after the job status so a job that just succeeded
+      // cannot leave the reader with an older report list and stop polling.
+      const [summaries, reports] = await Promise.all([fetchMeetingSummaries(id), fetchMeetingReports(id)]);
+      return { job, summaries, reports };
+    }),
   ]);
-  return { id, transcript, summaries, notes, reports, job };
+  return { id, transcript, notes, ...final };
 }
 
 export function useRecordingHistory(ready: boolean, open: boolean, active: boolean, currentId: string | null, selectedId: string | null, waitingForFinal: boolean) {
