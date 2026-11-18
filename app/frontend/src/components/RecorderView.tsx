@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import { t, uiLocale, useI18n } from "../i18n";
-import { deleteMeeting, exportMeetingById, importTextFile, retryFinalSummaryJob, SummaryGenerationError } from "../system/backendApi";
+import { reportTitle } from "../types";
+import { fetchReportMarkdown, deleteMeeting, exportMeetingById, importTextFile, retryFinalSummaryJob, SummaryGenerationError } from "../system/backendApi";
 import type { FinalSummaryJob, LanguageCode, ReportRevision, SessionState, SummarySnapshot, TranscriptSegment } from "../types";
 import { ReportView } from "./ReportView";
 import { blockText } from "./reportComponents";
@@ -72,8 +73,9 @@ function newestReport(reports: ReportRevision[]) {
   }, null);
 }
 
-function reportText(report: ReportRevision) {
+async function reportText(report: ReportRevision) {
   const { document: doc } = report;
+  if (doc.schema_version === "2.0") return fetchReportMarkdown(report);
   const blocks = (items: typeof doc.takeaways) => items.map(blockText);
   return [doc.title, doc.executive_summary, ...doc.warnings, ...blocks(doc.takeaways),
     ...doc.sections.flatMap(section => [section.title, ...blocks(section.blocks)])].filter(Boolean).join("\n\n");
@@ -148,10 +150,11 @@ export function RecorderView(props: RecorderProps) {
   useEffect(() => {
     if (Object.keys(generation.reports).length) history.refreshList();
   }, [generation.reports, history.refreshList]);
-  const currentReportTitle = newestReport([
+  const currentReport = newestReport([
     ...(generation.generated ? [generation.generated] : []),
     ...(props.report?.meeting_id === currentId && props.report.report_type === "meeting" ? [props.report] : []),
-  ])?.document.title;
+  ]);
+  const currentReportTitle = currentReport ? reportTitle(currentReport.document) : undefined;
   const [tab, setTab] = useState<Tab>("summary");
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
@@ -240,7 +243,7 @@ export function RecorderView(props: RecorderProps) {
     && r.report_type === "meeting" && r.document.generation_method === "llm");
   const report = savedVersions.find(r => versionKey(r) === selectedVersion) ?? latestReport;
   useEffect(() => setSelectedVersion(""), [viewedId, latestReport?.created_at]);
-  const viewedTitle = (report?.report_type === "meeting" ? report.document.title : "") || item?.title;
+  const viewedTitle = (report?.report_type === "meeting" ? reportTitle(report.document) : "") || item?.title;
   const job = previousJob?.status === "failed" && report && report.created_at > previousJob.updated_at ? null : previousJob;
   const jobPending = job?.status === "queued" || job?.status === "running";
   useEffect(() => {
@@ -266,7 +269,7 @@ export function RecorderView(props: RecorderProps) {
   const copy = () => run(async () => {
     let text = summary?.content ?? "";
     if (tab === "transcript") text = transcript.map(segment => segment.text).join(imported ? "" : "\n");
-    else if (report) text = reportText(report);
+    else if (report) text = await reportText(report);
     await navigator.clipboard.writeText(text);
     setNotice({ text: t("Copied"), type: "success" });
   });

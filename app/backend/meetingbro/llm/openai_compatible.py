@@ -25,6 +25,7 @@ class LLMResponseError(RuntimeError):
                  structured_unsupported: bool = False) -> None:
         super().__init__(message)
         self.code = code
+        self.partial_content: str | None = None
         self.retryable = retryable
         self.structured_unsupported = structured_unsupported
 
@@ -244,7 +245,8 @@ class OpenAICompatibleClient:
             reasoning = _openrouter_reasoning(self._cfg.model)
             if reasoning is not None:
                 body["reasoning"] = reasoning
-            if expects_json and single_attempt:
+            versioned_report = (response_schema or {}).get('properties', {}).get('schema_version', {}).get('const') == '2.0'
+            if expects_json and single_attempt and not versioned_report:
                 # The compact report prompt defines each relation's fields. JSON
                 # mode avoids providers pinning every item to the first union arm.
                 body["response_format"] = {"type": "json_object"}
@@ -390,6 +392,11 @@ class OpenAICompatibleClient:
         elif isinstance(content, dict):
             content = content.get("text") or content.get("content") or ""
         content = content.strip() if isinstance(content, str) else ""
+        if finish_reason == "length":
+            usage = data.get('usage')
+            used = usage.get('completion_tokens') if isinstance(usage, dict) else None
+            _LOGGER.warning('Model reached reply limit model=%s completion_tokens=%s requested_max=%s final_chars=%d',
+                            self._cfg.model, used if type(used) is int else None, body.get('max_tokens'), len(content))
         if not content:
             if finish_reason == "length":
                 raise LLMResponseError(
@@ -408,10 +415,12 @@ class OpenAICompatibleClient:
                 try:
                     extract_json_object(content)
                 except json.JSONDecodeError as exc:
-                    raise LLMResponseError(
+                    error = LLMResponseError(
                         "output_truncated",
                         "The model reached its output token limit before completing the answer. Reduce reasoning or increase the output limit.",
-                    ) from exc
+                    )
+                    error.partial_content = content
+                    raise error from exc
             else:
                 raise LLMResponseError(
                     "output_truncated",

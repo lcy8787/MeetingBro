@@ -21,7 +21,7 @@ _WORDS = {'zero':0,'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7
           'sixty':60,'seventy':70,'eighty':80,'ninety':90}
 _SCALES = {'hundred':100,'thousand':1000,'million':1000000,'billion':1000000000,'trillion':1000000000000}
 _WORD = '(?:' + '|'.join([*_WORDS, *_SCALES]) + ')'
-_SPOKEN = re.compile(r'(?<![\w])(?:minus\s+)?' + _WORD + r'(?:[ -]+(?:and[ -]+)?' + _WORD + r')*(?:\s+point(?:[ -]+(?:' + '|'.join(list(_WORDS)[:10]) + r'))+)?(?![\w])', re.I)
+_SPOKEN = re.compile(r'(?<![\w])(?:minus\s+)?' + _WORD + r'(?:[ -]+(?:and[ -]+)?' + _WORD + r')*(?:\s+point(?:[ -]+(?:' + '|'.join(list(_WORDS)[:10]) + r'))+)?(?![\w])', re.I | re.ASCII)
 _SCALED_DIGITS = re.compile(r'(?<![A-Za-z0-9_])([-+−]?\d+(?:[.,]\d+)*)\s*(trillion\b|billion\b|million\b|thousand\b|hundred\b|[十百千萬万億亿兆]+)', re.I)
 _VAGUE = [
     (r'\bhundreds of billions\b|數以千億計|数以千亿计|數千億|数千亿', 'hundreds-of-billions'),
@@ -120,7 +120,7 @@ def _english(token):
 
 
 def _kind(text, end, percent=False):
-    return 'percent' if percent or re.match(r'\s*(?:%|％|percent\b|per\s+cent\b)', text[end:], re.I) else 'number'
+    return 'percent' if percent or re.match(r'\s*(?:%|％|percent\b|per\s+cent\b)', text[end:], re.I | re.ASCII) else 'number'
 
 
 def number_tokens(text, *, source=False):

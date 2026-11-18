@@ -89,7 +89,8 @@ def test_invalid_reports_never_trigger_hidden_paid_repairs():
     doc = generate_report([segment('2026年開始')], language='zh', client=client)
     assert len(client.calls) == 1 and doc.generation_method == 'llm'
     assert doc.sections[0].title == '2026年' and doc.sections[0].layout_type == 'timeline'
-    assert client.calls[0]['response_schema']['properties']['sections']['items']['properties']['items']['maxItems'] == 8
+    assert client.calls[0]['response_schema']['properties']['schema_version']['const'] == '2.0'
+    assert client.calls[0]['response_schema']['$defs']['Part']['properties']['blocks']['maxItems'] == 6
     invalid = json.dumps({'blocks': [{'type': 'timeline', 'title': '2027年', 'text': '2027年開始', 'source_segment_ids': ['s']}]}, ensure_ascii=False)
     for payload in (invalid, 'not JSON', ''):
         client = Client(payload)
@@ -152,6 +153,7 @@ def test_chinese_spoken_statistics_are_validated_without_requiring_arabic_digits
     ('Cost is 1,000 units.','成本為 1000。'),
     ('Temperature is forty-seven point eight degrees.','溫度四十七點八度。'),
     ('The increase is thirty percent.','提升百分之三十。'),
+    ('呢個項目佔咗thirty percent嘅分數。','佔30%。'),
 ])
 def test_numeric_validation_accepts_literal_translation_and_format_equivalence(source,text):
     from meetingbro.reports.generator import _validate_text
@@ -161,6 +163,7 @@ def test_numeric_validation_accepts_literal_translation_and_format_equivalence(s
 @pytest.mark.parametrize('source,text', [
     ('30 items.','提升30%。'),
     ('30 percent faster.','提升31%。'),
+    ('呢個項目佔咗thirty percent嘅分數。','佔31%。'),
     ('Thousands of students.','萬名學生。'),
     ('Tens of thousands of students.','10000 名學生。'),
     ('Temperature is forty-seven point eight degrees.','溫度五十七點八度。'),

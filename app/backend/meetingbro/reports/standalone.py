@@ -193,6 +193,11 @@ def _layout(section, sources, uid):
 
 
 def write_standalone_report(path: Path, report: ReportRevision, transcript: Sequence[TranscriptSegment]) -> None:
+    from .v2_schema import SummaryReportV2
+    if isinstance(report.document, SummaryReportV2):
+        from .v2_render import render_report
+        path.write_text(render_report(report, transcript), encoding='utf-8')
+        return
     doc = report.document
     if doc.generation_method != 'llm':
         raise ValueError('Only model-generated reports can be exported')

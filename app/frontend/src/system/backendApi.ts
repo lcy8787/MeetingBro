@@ -179,7 +179,7 @@ export class SummaryGenerationError extends Error {
     this.name = "SummaryGenerationError";
     this.needsSettings = ["model_not_configured", "model_authentication", "model_connection", "model_timeout", "provider_error", "invalid_response"].includes(code);
     // Only display schema paths; never treat an arbitrary provider/model string as a location.
-    const pathNames = new Set("parts sections blocks data nodes edges cells columns rows options source_segment_ids text title detail speaker_id evidence_quote executive_summary executive_summary_source_segment_ids id layout_type layout type label value unit series source target relation row column op block_index span emphasis children field".split(" "));
+    const pathNames = new Set("parts sections blocks source_refs quote data nodes edges cells columns rows options source_segment_ids text title detail speaker_id evidence_quote executive_summary executive_summary_source_segment_ids id layout_type layout type label value unit series source target relation row column op block_index span emphasis children field".split(" "));
     this.location = typeof location === "string" && location.length <= 240
       && location.split(".").every(part => pathNames.has(part) || /^\d+$/.test(part))
       ? location : null;
@@ -256,4 +256,14 @@ export async function fetchOllamaModels(): Promise<{ok: boolean; models: string[
   const res = await fetch(`${httpBase()}/config/ollama-models`);
   if (!res.ok) throw new Error(`Ollama models HTTP ${res.status}`);
   return res.json();
+}
+
+export function reportHtmlUrl(report: ReportRevision): string {
+  return `${httpBase()}/meetings/${encodeURIComponent(report.meeting_id)}/reports/${encodeURIComponent(report.report_id)}/${report.revision}/html`;
+}
+
+export async function fetchReportMarkdown(report: ReportRevision): Promise<string> {
+  const response = await fetch(reportHtmlUrl(report).replace(/\/html$/, "/markdown"));
+  if (!response.ok) throw new Error(`report markdown ${response.status}`);
+  return response.text();
 }

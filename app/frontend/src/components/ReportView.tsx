@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
 import { t } from "../i18n";
-import type { ReportRevision, TranscriptSegment } from "../types";
+import type { ReportDocument, ReportRevision, TranscriptSegment } from "../types";
 
 import { blockText, Evidence, ReportBlockView as Block } from "./reportComponents";
 import "../reportEditorial.css";
+import { ReportV2Frame } from "./ReportV2Frame";
 import { ReportSectionContent } from "./reportLayout";
 
 interface Props {
@@ -11,8 +12,13 @@ interface Props {
   transcript: TranscriptSegment[];
 }
 
-export function ReportView({ report, transcript }: Props) {
-  const { document: doc } = report;
+export function ReportView(props: Props) {
+  return props.report.document.schema_version === "2.0"
+    ? <ReportV2Frame key={`${props.report.report_id}-${props.report.revision}`} report={props.report} />
+    : <LegacyReportView {...props} document={props.report.document} />;
+}
+
+function LegacyReportView({ report, transcript, document: doc }: Props & { document: ReportDocument }) {
   const root = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<Array<HTMLElement | null>>([]);
   const [message, setMessage] = useState("");

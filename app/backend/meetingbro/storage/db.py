@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
 
-from ..schemas import Note, ReportDocument, ReportRevision, Speaker, SummarySnapshot, SummaryType, TranscriptSegment
+from ..schemas import SummaryReportV2, Note, ReportRevision, Speaker, SummarySnapshot, SummaryType, TranscriptSegment
 
 
 SCHEMA = """
@@ -156,12 +156,23 @@ class Storage:
 
     def insert_report_revision(self, report: ReportRevision) -> None:
         """Append a revision after checking that every cited segment belongs to the meeting."""
-        blocks = [*report.document.takeaways, *(b for s in report.document.sections for b in s.blocks)]
+        if isinstance(report.document, SummaryReportV2):
+            citations = report.document.cited_ids()
+        else:
+            citations = self._legacy_report_citations(report.document)
+        self._insert_report_with_citations(report, citations)
+
+    @staticmethod
+    def _legacy_report_citations(document):
+        blocks = [*document.takeaways, *(b for s in document.sections for b in s.blocks)]
         citations = {source for block in blocks for source in block.source_segment_ids}
         citations.update(source for block in blocks for option in block.options for source in option.source_segment_ids)
         citations.update(source for block in blocks for row in block.rows for source in row.source_segment_ids)
         citations.update(source for block in blocks for item in [*block.data, *block.nodes, *block.edges, *block.cells] for source in item.source_segment_ids)
-        citations.update(report.document.executive_summary_source_segment_ids)
+        citations.update(document.executive_summary_source_segment_ids)
+        return citations
+
+    def _insert_report_with_citations(self, report, citations):
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
@@ -195,7 +206,7 @@ class Storage:
                 "FROM report_revisions WHERE meeting_id = ? ORDER BY report_id, revision", (meeting_id,)
             ).fetchall()
         return [ReportRevision(report_id=r[0], meeting_id=r[1], report_type=r[2], revision=r[3],
-                               document=ReportDocument.model_validate_json(r[4]),
+                               document=json.loads(r[4]),
                                created_at=datetime.fromisoformat(r[5])) for r in rows]
 
     def _queue_final_summary(self, job_id: str, meeting_id: str, language: str, vocabulary: str | None) -> None:
@@ -284,12 +295,8 @@ class Storage:
                 if report is not None:
                     if report.meeting_id != row[0] or report.revision != 1:
                         raise ValueError("Invalid final report identity")
-                    blocks = [*report.document.takeaways, *(block for section in report.document.sections for block in section.blocks)]
-                    citations = {key for block in blocks for key in block.source_segment_ids}
-                    citations.update(key for block in blocks for option in block.options for key in option.source_segment_ids)
-                    citations.update(key for block in blocks for row in block.rows for key in row.source_segment_ids)
-                    citations.update(key for block in blocks for item in [*block.data, *block.nodes, *block.edges, *block.cells] for key in item.source_segment_ids)
-                    citations.update(report.document.executive_summary_source_segment_ids)
+                    citations = (report.document.cited_ids() if isinstance(report.document, SummaryReportV2)
+                                 else self._legacy_report_citations(report.document))
                     valid = {r[0] for r in self._conn.execute("SELECT id FROM transcript_segments WHERE meeting_id=?", (row[0],))}
                     if not citations <= valid:
                         raise ValueError("Final report references missing sources")
@@ -389,10 +396,10 @@ class Storage:
                   (SELECT COUNT(*) FROM transcript_segments s WHERE s.meeting_id = m.id) AS segment_count,
                   (SELECT s2.text FROM transcript_segments s2 WHERE s2.meeting_id = m.id
                      AND m.source_filename IS NULL ORDER BY s2.start_time ASC LIMIT 1) AS first_text,
-                  (SELECT json_extract(r.document, '$.title') FROM report_revisions r
+                  (SELECT COALESCE(json_extract(r.document, '$.meta.title'), json_extract(r.document, '$.title')) FROM report_revisions r
                      WHERE r.meeting_id = m.id AND r.report_type = 'meeting'
                        AND json_extract(r.document, '$.generation_method') = 'llm'
-                       AND trim(COALESCE(json_extract(r.document, '$.title'), '')) != ''
+                       AND trim(COALESCE(json_extract(r.document, '$.meta.title'), json_extract(r.document, '$.title'), '')) != ''
                      ORDER BY r.created_at DESC, r.revision DESC, r.rowid DESC LIMIT 1) AS report_title,
                   m.source_filename
                 FROM meetings m

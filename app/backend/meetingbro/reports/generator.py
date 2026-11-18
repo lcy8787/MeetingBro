@@ -16,7 +16,10 @@ from ..schemas import DesignFinding, LanguageCode, MissingReportPart, ReportBloc
 from ..report_contracts import CHART_TYPES, TABLE_TYPES, component_kind
 from .design import validate_layout, review_design
 from .evidence import numeric, validate_component_fields, validate_visual
-from .relations import SCHEMA, compose_item, prompt
+from .relations import compose_item
+from .v2_prompt import SCHEMA, prompt
+from .v2_schema import SummaryReportV2, CoverageGap
+from .v2_validation import completed_blocks_prefix, validate_v2
 from .errors import ReportValidationError, structure_location, validation_at
 
 
@@ -60,8 +63,8 @@ _GAP_REASONS = {
 
 
 def _coverage_notice(doc, language):
-    labels = {'en': 'Partial summary · Missing recording intervals', 'zh': '部分摘要 · 未涵蓋的錄音時段',
-              'de': 'Teilzusammenfassung · Fehlende Aufnahmeabschnitte'}
+    labels = {'en': 'Partial summary · Recording intervals with incomplete coverage', 'zh': '部分摘要 · 未完整涵蓋的錄音時段',
+              'de': 'Teilzusammenfassung · Unvollständig erfasste Aufnahmeabschnitte'}
     notices = [labels[language]]
     def clock(seconds):
         minutes, seconds = divmod(max(0, int(seconds)), 60)
@@ -565,7 +568,7 @@ def _deduplicate(doc: ReportDocument, metadata: dict[str, TranscriptSegment]) ->
 
 
 def generate_report(segments: Sequence[TranscriptSegment], *, language: LanguageCode,
-                    client: ChatClient | None = None, max_model_calls: int | None = None) -> ReportDocument:
+                    client: ChatClient | None = None, max_model_calls: int | None = None) -> ReportDocument | SummaryReportV2:
     chunks = _chunks(segments)
     if not chunks:
         raise ValueError('No transcript available for report generation')
@@ -575,6 +578,7 @@ def generate_report(segments: Sequence[TranscriptSegment], *, language: Language
         raise ValueError('Model-call budget must cover at least one completion per transcript part')
     last_error = None
     result = ReportDocument(generation_method='llm')
+    v2_result = None
     topics: dict[str, ReportSection] = {}
     metadata = {segment.id: segment for segment in segments}
     for index, chunk in enumerate(chunks, 1):
@@ -591,14 +595,49 @@ def generate_report(segments: Sequence[TranscriptSegment], *, language: Language
                        for section in result.sections][-12:]
             while len(json.dumps(outline, ensure_ascii=False)) > 10000 and outline:
                 outline.pop(0)
+            if v2_result:
+                outline = [{'id': p.part_id, 'title': p.part_title} for p in v2_result.parts][-12:]
             evidence = {'part': index, 'previous_outline': outline,
                         'previous_summary': result.executive_summary[-1200:], 'transcript': [
                 {'id': key, 'text': text, 'speaker_id': metadata[key].speaker_id,
                  'start_time': metadata[key].start_time, 'end_time': metadata[key].end_time}
                 for key, text in chunk]}
-            raw = client.chat(system=prompt(_LANGUAGES[language]), user=json.dumps(evidence, ensure_ascii=False),
-                              max_tokens=getattr(client, 'max_output_tokens', 7200), temperature=0.1,
-                              response_schema=SCHEMA, single_attempt=True)
+            if v2_result:
+                evidence['report_style'] = {'archetype': v2_result.archetype, 'theme': v2_result.theme}
+            truncated = False
+            try:
+                raw = client.chat(system=prompt(_LANGUAGES[language]), user=json.dumps(evidence, ensure_ascii=False),
+                                  max_tokens=getattr(client, 'max_output_tokens', 7200), temperature=0.1,
+                                  response_schema=SCHEMA, single_attempt=True)
+                payload = _payload(raw)
+            except LLMResponseError as exc:
+                payload = completed_blocks_prefix(exc.partial_content) if exc.code == 'output_truncated' else None
+                if payload is None:
+                    raise
+                truncated = True
+            if payload.get('schema_version') == '2.0':
+                part = validate_v2(payload, chunk, metadata, language, _validate_text)
+                if result.sections:
+                    raise ValueError('Cannot mix report versions across transcript parts')
+                if v2_result is None:
+                    v2_result = part
+                    # Report-global chapter numbers/ids are assigned locally below.
+                    chapters = part.parts
+                    v2_result.parts = []
+                else:
+                    chapters = part.parts
+                    v2_result.warnings.extend(w for w in part.warnings if w not in v2_result.warnings)
+                for chapter in chapters:
+                    chapter.part_number = len(v2_result.parts) + 1
+                    chapter.part_id = f'part-{chapter.part_number}'
+                    v2_result.parts.append(chapter)
+                if truncated:
+                    result.missing_parts.append(MissingReportPart(part=index, reason='output_truncated',
+                        start_time=min(metadata[key].start_time for key, _ in chunk),
+                        end_time=max(metadata[key].end_time for key, _ in chunk)))
+                continue
+            if v2_result is not None:
+                raise ValueError('Cannot mix report versions across transcript parts')
             part = _validated_part(raw, chunk, metadata, index, language)
             result.design_review.extend(part.design_review)
             if not result.title:
@@ -640,6 +679,17 @@ def generate_report(segments: Sequence[TranscriptSegment], *, language: Language
             result.missing_parts.append(MissingReportPart(part=index, reason=code,
                 start_time=min(metadata[key].start_time for key, _ in chunk),
                 end_time=max(metadata[key].end_time for key, _ in chunk)))
+    if v2_result is not None:
+        if result.missing_parts:
+            v2_result.coverage = 'partial'
+            v2_result.missing_parts = [CoverageGap(**gap.model_dump()) for gap in result.missing_parts]
+            v2_result.warnings.append(_coverage_notice(v2_result, language))
+        types = {b.type for p in v2_result.parts for b in p.blocks}
+        if len(types) < 4:
+            if not v2_result.warnings:
+                raise ReportGenerationError('V2 report needs at least four distinct block types', code='invalid_report_structure')
+            v2_result.warnings.append({'zh': '可用的視覺類型較少，已保留可驗證的內容。', 'en': 'Fewer visual types remain after validation.', 'de': 'Nach der Prüfung bleiben weniger Darstellungstypen übrig.'}[language])
+        return v2_result
     if not result.sections:
         raise last_error or ReportGenerationError('No usable report content')
     if result.missing_parts:

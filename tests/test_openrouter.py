@@ -202,3 +202,25 @@ def test_openai_content_parts_and_dict_shapes_are_read_without_using_reasoning(m
     mock_response(monkeypatch, {'choices': [{'finish_reason': 'stop', 'message': {
         'content': content, 'reasoning': 'must not be used'}}]})
     assert client().chat(system='s', user='u', max_tokens=10) == 'first second'
+
+
+def test_v2_single_attempt_uses_its_strict_schema_without_hidden_retries(monkeypatch):
+    from meetingbro.reports.v2_prompt import SCHEMA
+    monkeypatch.setattr('meetingbro.llm.openai_compatible._openrouter_reasoning_options', lambda: {'model': None})
+    requests = mock_response(monkeypatch, {'choices': [{'finish_reason': 'stop', 'message': {'content': '{}'}}]})
+    assert client('https://openrouter.ai/api/v1').chat(system='v2', user='transcript', max_tokens=7200,
+        response_schema=SCHEMA, single_attempt=True) == '{}'
+    body = json.loads(requests[0].data)
+    assert body['response_format']['type'] == 'json_schema'
+    assert body['response_format']['json_schema']['schema']['properties']['schema_version']['const'] == '2.0'
+    assert body['provider'] == {'require_parameters': True} and len(requests) == 1
+
+
+def test_truncated_json_exposes_only_final_text_for_local_v2_recovery(monkeypatch):
+    fragment = '{"schema_version":"2.0","parts":['
+    requests = mock_response(monkeypatch, {'choices': [{'finish_reason': 'length', 'message': {
+        'content': fragment, 'reasoning': 'private reasoning'}}], 'usage': {'completion_tokens': 500}})
+    with pytest.raises(LLMResponseError) as exc:
+        client().chat(system='v2', user='fixture', max_tokens=500, response_schema={'type': 'object'}, single_attempt=True)
+    assert exc.value.code == 'output_truncated' and exc.value.partial_content == fragment
+    assert len(requests) == 1

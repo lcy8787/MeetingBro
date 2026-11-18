@@ -8,6 +8,8 @@ from typing import Any, Optional
 from .schemas import ExportMeetingResponse, LanguageCode, Note, SummarySnapshot, TranscriptSegment
 from .storage.db import Storage
 from .reports.visual_html import visual_text
+from .reports.v2_schema import SummaryReportV2
+from .reports.v2_markdown import report_markdown
 from .reports.standalone import write_standalone_report
 
 
@@ -307,7 +309,11 @@ def export_meeting(
         latest_report = max(latest_by_id.values(), key=lambda report: report.created_at)
         write_standalone_report(export_dir / "meeting-report.html", latest_report, segments)
         files.append("meeting-report.html")
-        if not snapshots:
+        if isinstance(latest_report.document, SummaryReportV2):
+            summary_path.write_text(report_markdown(latest_report.document), encoding='utf-8')
+            if 'summary.md' not in files:
+                files.insert(1, 'summary.md')
+        elif not snapshots:
             # Manual/automatic interactive reports are the summary source when
             # the legacy snapshot pipeline is disabled.
             doc = latest_report.document

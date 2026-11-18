@@ -88,6 +88,7 @@ export interface ReportSection {
 }
 
 export interface ReportDocument {
+  schema_version?: "1.0";
   coverage?: "complete" | "partial";
   missing_parts?: { part: number; start_time: number; end_time: number; reason: string }[];
   title: string;
@@ -100,12 +101,28 @@ export interface ReportDocument {
   design_review?: { section_id: string; code: string; message: string; repaired: boolean }[];
 }
 
+export interface SummaryReportV2 {
+  schema_version: "2.0";
+  archetype: "lecture_knowledge" | "language_drill" | "exam_prep" | "seminar_debate" | "meeting_decision" | "general_recap";
+  theme: "ocean_blue" | "jade_teal" | "indigo_violet" | "amber_warm" | "slate_minimal";
+  meta: { icon: string; category: string; title: string; lead: string };
+  // V2 content is validated and rendered by the shared backend template.
+  parts: { part_id: string; part_number: number; part_title: string; part_subtitle: string }[];
+  generation_method: "llm";
+  coverage: "complete" | "partial";
+  warnings: string[];
+}
+
+export function reportTitle(doc: ReportDocument | SummaryReportV2): string {
+  return doc.schema_version === "2.0" ? doc.meta.title : doc.title;
+}
+
 export interface ReportRevision {
   report_id: string;
   meeting_id: string;
   report_type: string;
   revision: number;
-  document: ReportDocument;
+  document: ReportDocument | SummaryReportV2;
   created_at: string;
 }
 

@@ -4,6 +4,30 @@ This document describes MeetingBro's technical architecture for contributors and
 
 ---
 
+## Summary reports V2 (2026-11-17)
+
+Interactive summaries now request `SummaryReportV2`: an archetype, a theme palette,
+metadata and ordered parts containing one of fifteen typed visual blocks. The existing
+chunked generator validates references and numeric claims, degrades malformed block
+presentation to sourced text, and retains explicit gaps for failed transcript intervals.
+V1 documents (unversioned or `1.0`) remain readable without migrating stored JSON.
+
+`reports/v2_schema.py`, `v2_prompt.py` and `v2_validation.py` own the data contract;
+`v2_render.py` + `v2.css` own the only V2 HTML template. The React `ReportV2Frame`
+loads a read-only localhost endpoint in a sandbox without same-origin privileges.
+The exporter writes that identical document as standalone `meeting-report.html`, with
+inline CSS, a CSP-hashed built-in script, and no CDN or network dependency. SVG is a
+bounded static geometry/text allowlist; model-authored HTML/CSS is never executed.
+`v2_markdown.py` handles all block types for `summary.md` and report copying.
+Storage accepts both document versions and validates meeting ownership of references
+in manual report insertion and atomic final-summary job completion.
+
+See [V2 module map, verification and App walkthrough](summary-report-v2.zh-HK.md).
+The historical overview below predates the Qwen-only ASR migration; consult
+`LOCAL_CHANGES.zh-HK.md` for the current recorder/runtime changes.
+
+---
+
 ## High-level data flow
 
 ```mermaid

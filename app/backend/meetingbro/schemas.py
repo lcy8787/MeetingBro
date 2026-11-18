@@ -6,6 +6,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from .report_contracts import ComponentType
+from .reports.v2_schema import SummaryReportV2
 
 
 LanguageCode = Literal["zh", "en", "de"]
@@ -162,6 +163,7 @@ class MissingReportPart(ReportDataModel):
 
 
 class ReportDocument(ReportDataModel):
+    schema_version: Literal["1.0"] = "1.0"
     coverage: Literal["complete", "partial"] = "complete"
     missing_parts: list[MissingReportPart] = Field(default_factory=list)
     title: str = ""
@@ -179,7 +181,7 @@ class ReportRevision(BaseModel):
     meeting_id: str
     report_type: str
     revision: int = Field(ge=1)
-    document: ReportDocument
+    document: SummaryReportV2 | ReportDocument
     created_at: datetime
 
 

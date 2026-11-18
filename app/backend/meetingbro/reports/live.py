@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 import uuid
 
-from ..schemas import ReportBlock, ReportDocument, ReportRevision, ReportSection, SummarySnapshot
+from ..schemas import SummaryReportV2, ReportBlock, ReportDocument, ReportRevision, ReportSection, SummarySnapshot
 from ..storage.db import Storage
 
 _LABELS = {'rolling_summary': 'Recent summary', 'cumulative_meeting_summary': 'Meeting overview', 'final_summary': 'Final summary'}
@@ -21,7 +21,7 @@ def update_live_report(storage: Storage, snapshot: SummarySnapshot) -> ReportRev
     revisions = [r for r in storage.list_report_revisions(snapshot.meeting_id) if r.report_id == report_id]
     previous = revisions[-1] if revisions else None
     sections = []
-    if previous and previous.document.generation_method == 'llm' and snapshot.summary_type != "final_summary":
+    if previous and not isinstance(previous.document, SummaryReportV2) and previous.document.generation_method == 'llm' and snapshot.summary_type != "final_summary":
         for old in previous.document.sections:
             blocks = [block.model_copy(update={'source_segment_ids': [s for s in block.source_segment_ids if s in segment_ids]})
                       for block in old.blocks]

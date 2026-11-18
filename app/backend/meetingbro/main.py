@@ -15,6 +15,7 @@ from typing import Optional
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from .asr.base import ASRAdapter
@@ -804,6 +805,30 @@ async def list_reports(meeting_id: str) -> list[ReportRevision]:
         raise HTTPException(status_code=404, detail="meeting not found")
     return [report for report in storage.list_report_revisions(meeting_id)
             if report.document.generation_method == 'llm']
+
+
+@app.get("/meetings/{meeting_id}/reports/{report_id}/{revision}/html", response_class=HTMLResponse)
+async def report_html(meeting_id: str, report_id: str, revision: int) -> HTMLResponse:
+    from .reports.v2_schema import SummaryReportV2
+    from .reports.v2_render import render_report
+    storage: Storage = app.state.storage
+    reports = await asyncio.to_thread(storage.list_report_revisions, meeting_id)
+    report = next((r for r in reports if r.report_id == report_id and r.revision == revision), None)
+    if report is None or not isinstance(report.document, SummaryReportV2):
+        raise HTTPException(status_code=404, detail="report not found")
+    transcript = await asyncio.to_thread(storage.list_segments, meeting_id)
+    return HTMLResponse(render_report(report, transcript), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/meetings/{meeting_id}/reports/{report_id}/{revision}/markdown", response_class=PlainTextResponse)
+async def report_markdown_text(meeting_id: str, report_id: str, revision: int) -> PlainTextResponse:
+    from .reports.v2_schema import SummaryReportV2
+    from .reports.v2_markdown import report_markdown
+    reports = await asyncio.to_thread(app.state.storage.list_report_revisions, meeting_id)
+    report = next((r for r in reports if r.report_id == report_id and r.revision == revision), None)
+    if report is None or not isinstance(report.document, SummaryReportV2):
+        raise HTTPException(status_code=404, detail="report not found")
+    return PlainTextResponse(report_markdown(report.document))
 
 
 @app.get("/meetings/{meeting_id}/final-summary-job")
