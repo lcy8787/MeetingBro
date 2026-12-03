@@ -1,16 +1,28 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, screen, clipboard } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, screen, clipboard, net, protocol } = require("electron");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 
 const { BackendSupervisor } = require("./backend.cjs");
 const settingsStore = require("./settings-store.cjs");
 const { registerExportIpc } = require("./export-ipc.cjs");
+const { APP_ORIGIN, DEV_ORIGIN, createSenderCheck } = require("./renderer-origin.cjs");
 
 const isDev = !app.isPackaged;
+const clientOrigin = isDev ? DEV_ORIGIN : APP_ORIGIN;
+const distDir = path.join(__dirname, "..", "dist");
+
+if (!isDev) {
+  protocol.registerSchemesAsPrivileged([{
+    scheme: "meetingbro", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  }]);
+}
 
 let mainWindow = null;
 let supervisor = null;
 let sessionActive = false; // renderer reports this so we don't restart mid-recording
 let exportActions = null;
+let windowNavigation = 0;
+const assertSender = createSenderCheck(() => mainWindow, isDev);
 
 function broadcastBackendStatus(info) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -47,34 +59,59 @@ function createWindow() {
   win.setMenu(null);
   win.setMenuBarVisibility(false);
   mainWindow = win;
-  win.on("closed", () => exportActions?.clear());
+  const clearWindowActions = () => { windowNavigation += 1; exportActions?.clear(); };
+  win.on("closed", clearWindowActions);
   win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) exportActions?.clear();
+    if (isMainFrame && !isInPlace) clearWindowActions();
   });
 
-  if (isDev) {
-    win.loadURL("http://localhost:5173");
-  } else {
-    win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
-  }
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.loadURL(`${clientOrigin}/`);
 }
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
 
-  supervisor = new BackendSupervisor({ onStatus: broadcastBackendStatus });
-  exportActions = registerExportIpc({ ipcMain, shell, clipboard, getWindow: () => mainWindow,
-    getBackendBase: () => supervisor.httpBase(), isDev });
+  if (!isDev) {
+    protocol.handle("meetingbro", (request) => {
+      const url = new URL(request.url);
+      if (url.host !== "app" || request.method !== "GET") return new Response(null, { status: 404 });
+      try {
+        const file = path.resolve(distDir, `.${decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname)}`);
+        if (!file.startsWith(`${distDir}${path.sep}`)) {
+          return new Response(null, { status: 404 });
+        }
+        return net.fetch(pathToFileURL(file).href);
+      } catch {
+        return new Response(null, { status: 404 });
+      }
+    });
+  }
 
-  // Synchronous so preload can expose the configured backend URLs at load time.
-  ipcMain.on("meetingbro:get-backend-bases", (event) => {
-    const port = settingsStore.readSettings().backendPort || 8765;
-    event.returnValue = { httpBase: `http://127.0.0.1:${port}`, wsBase: `ws://127.0.0.1:${port}` };
+  supervisor = new BackendSupervisor({ onStatus: broadcastBackendStatus, clientOrigin });
+  exportActions = registerExportIpc({ ipcMain, shell, clipboard, assertSender,
+    getBackendBase: () => supervisor.httpBase(), getBackendHeaders: (selected) => supervisor.headers(selected) });
+
+  const handle = (channel, action) => ipcMain.handle(`meetingbro:${channel}`, (event, ...args) => {
+    assertSender(event);
+    return action(event, ...args);
   });
 
-  ipcMain.handle("meetingbro:select-export-directory", async (_event, suggestedName) => {
-    const defaultName = suggestedName || `meetingbro_export_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
-    const result = await dialog.showSaveDialog({
+  ipcMain.on("meetingbro:get-backend-access", (event) => {
+    try {
+      assertSender(event);
+      event.returnValue = supervisor.access();
+    } catch {
+      event.returnValue = null;
+    }
+  });
+
+  handle("select-export-directory", async (event, suggestedName) => {
+    const currentNavigation = windowNavigation;
+    const defaultName = typeof suggestedName === "string" && /^[\w-]{1,120}$/.test(suggestedName)
+      ? suggestedName : `meetingbro_export_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
+    const result = await dialog.showSaveDialog(mainWindow, {
       title: "Export meeting as folder",
       buttonLabel: "Use This Folder",
       defaultPath: path.join(app.getPath("documents"), defaultName),
@@ -83,38 +120,43 @@ app.whenReady().then(() => {
     if (result.canceled || !result.filePath) {
       return null;
     }
+    assertSender(event);
+    if (currentNavigation !== windowNavigation) return null;
+    exportActions.select(result.filePath);
     return result.filePath;
   });
 
   // ── Backend lifecycle / status ─────────────────────────────────────────────
-  ipcMain.handle("meetingbro:get-backend-info", () => supervisor.info());
-  ipcMain.handle("meetingbro:retry-backend", async () => {
+  handle("get-backend-info", () => supervisor.info());
+  handle("retry-backend", async () => {
     await startBackend();
     return supervisor.info();
   });
-  ipcMain.handle("meetingbro:open-backend-log", () => {
+  handle("open-backend-log", () => {
     const logPath = path.join(app.getPath("userData"), "logs", "backend.log");
     shell.showItemInFolder(logPath);
     return logPath;
   });
-  ipcMain.on("meetingbro:set-session-active", (_event, active) => {
-    sessionActive = Boolean(active);
+  ipcMain.on("meetingbro:set-session-active", (event, active) => {
+    try { assertSender(event); } catch { return; }
+    if (typeof active === "boolean") sessionActive = active;
   });
 
   // ── Settings ────────────────────────────────────────────────────────────────
-  ipcMain.handle("meetingbro:get-settings", () => settingsStore.readSettings());
-  ipcMain.handle("meetingbro:save-settings", async (_event, partial) => {
-    const before = settingsStore.startupSignature(settingsStore.readSettings());
-    const saved = settingsStore.writeSettings(partial || {});
-    const after = settingsStore.startupSignature(saved);
-    const startupChanged = before !== after;
-    let restarted = false;
-    const requiresManualRestart = startupChanged && !sessionActive && supervisor.attached;
-    if (startupChanged && !sessionActive && !requiresManualRestart) {
-      await supervisor.restart({ env: settingsStore.settingsToEnv(saved), port: saved.backendPort });
-      restarted = true;
-    }
-    return { settings: saved, startupChanged, restarted, requiresManualRestart, backend: supervisor.info() };
+  handle("get-settings", () => settingsStore.rendererSettings(settingsStore.readSettings()));
+  let settingsChange = Promise.resolve();
+  handle("save-settings", (_event, partial) => {
+    const result = settingsChange.then(async () => {
+      const before = settingsStore.startupSignature(settingsStore.readSettings());
+      const saved = settingsStore.writeSettings(partial);
+      const startupChanged = before !== settingsStore.startupSignature(saved);
+      const requiresManualRestart = startupChanged && !sessionActive && supervisor.attached;
+      const restarted = startupChanged && !sessionActive && !requiresManualRestart;
+      if (restarted) await supervisor.restart({ env: settingsStore.settingsToEnv(saved), port: saved.backendPort });
+      return { settings: settingsStore.rendererSettings(saved), startupChanged, restarted, requiresManualRestart, backend: supervisor.info() };
+    });
+    settingsChange = result.catch(() => {});
+    return result;
   });
 
   createWindow();

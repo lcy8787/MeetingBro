@@ -7,7 +7,9 @@
 
 const { app } = require("electron");
 const { spawn, execFile } = require("node:child_process");
+const { randomBytes } = require("node:crypto");
 const fs = require("node:fs");
+const { createConnection } = require("node:net");
 const path = require("node:path");
 
 const HEALTH_POLL_INTERVAL_MS = 500;
@@ -17,8 +19,18 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function portInUse(port) {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    socket.setTimeout(1000);
+    socket.once("connect", () => { socket.destroy(); resolve(true); });
+    socket.once("timeout", () => { socket.destroy(); resolve(true); });
+    socket.once("error", (error) => resolve(error.code !== "ECONNREFUSED"));
+  });
+}
+
 class BackendSupervisor {
-  constructor({ onStatus } = {}) {
+  constructor({ onStatus, clientOrigin } = {}) {
     this.onStatus = typeof onStatus === "function" ? onStatus : () => {};
     this.child = null;
     this.childExited = false;
@@ -30,6 +42,10 @@ class BackendSupervisor {
     this.logTail = [];
     this.logStream = null;
     this._pollToken = 0;
+    this.clientOrigin = clientOrigin;
+    this.token = "";
+    this.exportToken = "";
+    this._launch = null;
   }
 
   httpBase() {
@@ -37,6 +53,17 @@ class BackendSupervisor {
   }
   wsBase() {
     return `ws://127.0.0.1:${this.port}`;
+  }
+
+  access() {
+    return { httpBase: this.httpBase(), wsBase: this.wsBase(), token: this.token };
+  }
+
+  headers(selectedExport = false) {
+    return {
+      Authorization: `Bearer ${this.token}`,
+      ...(selectedExport && this.exportToken && { "X-MeetingBro-Export-Token": this.exportToken }),
+    };
   }
 
   info() {
@@ -140,9 +167,12 @@ class BackendSupervisor {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(`${this.httpBase()}/health`, { signal: controller.signal });
+      const res = await fetch(`${this.httpBase()}/health`, {
+        signal: controller.signal, headers: this.headers(), redirect: "error",
+      });
       if (!res.ok) return null;
-      return await res.json();
+      const health = await res.json();
+      return health.status === "ok" && health.authenticated === true ? health : null;
     } catch {
       return null;
     } finally {
@@ -150,26 +180,48 @@ class BackendSupervisor {
     }
   }
 
-  // Start (or attach to) the backend. `env` are the MEETINGBRO_* overrides.
-  async start({ env = {}, port = 8765 } = {}) {
-    this.port = Number(port) || 8765;
+  async start(options) {
+    if (this._launch) return this._launch;
+    if (this.child && !this.childExited && !this.quitting) return;
+    this._launch = this._start(options);
+    try {
+      await this._launch;
+    } finally {
+      this._launch = null;
+    }
+  }
+
+  async _start({ env = {}, port = 8765 } = {}) {
+    this.port = port;
     this.quitting = false;
     this.childExited = false;
     this.attached = false;
-    this._openLogStream();
+    this._pollToken++;
+    if (!this.logStream) this._openLogStream();
 
     this._emit("locating");
 
-    // If a healthy backend already answers on this port (e.g. the user ran
-    // scripts/start.ps1), attach to it instead of spawning a duplicate.
-    const existing = await this._probeHealth(1000);
-    if (existing) {
-      this.attached = true;
-      this._appendLog(`[backend] attaching to existing backend on port ${this.port}`);
-      this._emit("starting", "Found a backend already running.");
-      this._pollUntilReady();
+    this.child = null;
+    this.exportToken = "";
+    if (await portInUse(this.port)) {
+      const configuredToken = process.env.MEETINGBRO_BACKEND_TOKEN || "";
+      if (/^[A-Za-z0-9_-]{32,128}$/.test(configuredToken)) {
+        this.token = configuredToken;
+        if (await this._probeHealth(1000)) {
+          this.attached = true;
+          this._appendLog(`[backend] attaching to existing backend on port ${this.port}`);
+          this._emit("starting", "Found an authenticated backend already running.");
+          this._pollUntilReady();
+          return;
+        }
+      }
+      this.token = "";
+      this._emit("failed", `Port ${this.port} is already in use. Stop the other process, then click Retry.`);
       return;
     }
+
+    this.token = randomBytes(32).toString("base64url");
+    this.exportToken = randomBytes(32).toString("base64url");
 
     const { backendDir, venvPython } = this._resolvePaths();
     if (!fs.existsSync(venvPython)) {
@@ -196,7 +248,13 @@ class BackendSupervisor {
     try {
       this.child = spawn(venvPython, ["-m", "meetingbro.main"], {
         cwd: backendDir,
-        env: { ...process.env, ...env, MEETINGBRO_PORT: String(this.port) },
+        env: {
+          ...process.env, ...env,
+          MEETINGBRO_HOST: "127.0.0.1", MEETINGBRO_PORT: String(this.port),
+          MEETINGBRO_CLIENT_ORIGIN: this.clientOrigin,
+          MEETINGBRO_BACKEND_TOKEN: this.token, MEETINGBRO_EXPORT_TOKEN: this.exportToken,
+          MEETINGBRO_ALLOW_FILE_SOURCE: "0",
+        },
         windowsHide: true,
       });
     } catch (err) {
@@ -207,6 +265,11 @@ class BackendSupervisor {
     const child = this.child;
     child.stdout.on("data", (d) => this._appendLog(d.toString().trimEnd()));
     child.stderr.on("data", (d) => this._appendLog(d.toString().trimEnd()));
+    child.on("error", (error) => {
+      if (this.child !== child) return;
+      this.childExited = true;
+      this._emit("failed", `Could not start the backend: ${error.message}`);
+    });
     child.on("exit", (code, signal) => {
       if (this.child !== child) return;
       this.childExited = true;
@@ -281,6 +344,7 @@ class BackendSupervisor {
 
   // Stop the spawned backend (no-op if we attached to a foreign one).
   async stop() {
+    if (this._launch) await this._launch;
     this.quitting = true;
     this._pollToken++; // cancel any in-flight poll
     if (this.attached) {

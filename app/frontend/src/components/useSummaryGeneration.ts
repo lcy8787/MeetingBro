@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { generateMeetingReport, SummaryGenerationError } from "../system/backendApi";
-import type { ReportRevision, TranscriptSegment } from "../types";
+import type { ReportRevision, SummaryKind, TranscriptSegment } from "../types";
 
 export const FIRST_SUMMARY_INTERVAL_MS = 5 * 60_000;
 export const AUTO_SUMMARY_INTERVAL_MS = 10 * 60_000;
@@ -24,7 +24,7 @@ export function useSummaryGeneration(meetingId: string | null, running: boolean,
   const latest = useRef({ meetingId, fingerprint, hasText: false });
   latest.current = { meetingId, fingerprint, hasText: segments.some(s => !!s.text.trim()) };
 
-  const generate = useCallback(async (id: string) => {
+  const generate = useCallback(async (id: string, summaryKind?: SummaryKind) => {
     if (inFlight.current) return;
     inFlight.current = true;
     const source = latest.current;
@@ -32,7 +32,7 @@ export function useSummaryGeneration(meetingId: string | null, running: boolean,
     setError(null);
     setErrorMeetingId(id);
     try {
-      const report = await generateMeetingReport(id);
+      const report = await generateMeetingReport(id, summaryKind);
       if (report.meeting_id !== id || report.document.generation_method !== "llm") throw new Error("The model did not produce a summary.");
       if (report.document.coverage === "partial") setAutomatic(false);
       setReports(current => ({ ...current, [id]: report }));

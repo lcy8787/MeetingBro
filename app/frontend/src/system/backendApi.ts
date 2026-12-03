@@ -1,9 +1,37 @@
 // Fetch wrappers for the backend's HTTP API.
 
-import type { ExportMeetingInput, ExportMeetingResponse, ExportRequestResult, FinalSummaryJob, LanguageCode, Note, ReportRevision, SummarySnapshot, TranscriptSegment } from "../types";
+import type { ExportMeetingInput, ExportMeetingResponse, ExportRequestResult, FinalSummaryJob, LanguageCode, Note, ReportRevision, SummaryKind, SummarySnapshot, TranscriptSegment } from "../types";
 
-function httpBase(): string {
-  return window.meetingbro?.backendHttp ?? "http://127.0.0.1:8765";
+function backendAccess() {
+  const bridge = window.meetingbro;
+  if (bridge) return bridge.getBackendAccess?.();
+  // A standalone development browser gets its token explicitly from the operator.
+  const params = new URLSearchParams(window.location?.hash.slice(1));
+  const token = params.get("backend-token");
+  if (token && /^[A-Za-z0-9_-]{32,128}$/.test(token)) {
+    window.sessionStorage.setItem("meetingbro.backendToken", token);
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
+  return {
+    httpBase: "http://127.0.0.1:8765",
+    wsBase: "ws://127.0.0.1:8765",
+    token: window.sessionStorage?.getItem("meetingbro.backendToken") ?? "",
+  };
+}
+
+export function backendRequest(path: string, options: RequestInit = {}): Promise<Response> {
+  const access = backendAccess();
+  if (!access) return Promise.reject(new Error("Backend is unavailable."));
+  const headers = new Headers(options.headers);
+  if (access.token) headers.set("Authorization", `Bearer ${access.token}`);
+  return fetch(access.httpBase + path, { ...options, headers, redirect: "error" });
+}
+
+export function openBackendSocket(path: string, params: URLSearchParams): WebSocket {
+  const access = backendAccess();
+  if (!access) throw new Error("Backend is unavailable.");
+  const protocols = access.token ? ["meetingbro.v1", `meetingbro.auth.${access.token}`] : [];
+  return new WebSocket(`${access.wsBase}${path}?${params}`, protocols);
 }
 
 export interface AudioDevice {
@@ -50,13 +78,13 @@ export interface TestLlmResult {
 }
 
 export async function fetchAudioDevices(): Promise<AudioDevices> {
-  const res = await fetch(`${httpBase()}/audio/devices`);
+  const res = await backendRequest(`/audio/devices`);
   if (!res.ok) throw new Error(`audio/devices ${res.status}`);
   return res.json();
 }
 
 export async function fetchConfig(): Promise<BackendConfig> {
-  const res = await fetch(`${httpBase()}/config`);
+  const res = await backendRequest(`/config`);
   if (!res.ok) throw new Error(`config ${res.status}`);
   return res.json();
 }
@@ -69,10 +97,11 @@ export interface MeetingListItem {
   segment_count: number;
   title: string | null;
   source_filename: string | null;
+  summary_kind?: SummaryKind | null;
 }
 
 export async function fetchMeetings(limit = 100): Promise<MeetingListItem[]> {
-  const res = await fetch(`${httpBase()}/meetings?limit=${limit}`);
+  const res = await backendRequest(`/meetings?limit=${limit}`);
   if (!res.ok) throw new Error(`meetings ${res.status}`);
   return res.json();
 }
@@ -85,7 +114,7 @@ const TEXT_IMPORT_ERRORS: Record<string, string> = {
   invalid_text_file_content: "Could not read the file. Save it as UTF-8 or UTF-16 with a byte order mark and try again.",
 };
 
-export async function importTextFile(file: File, language: LanguageCode): Promise<MeetingListItem> {
+export async function importTextFile(file: File, language: LanguageCode, summaryKind?: SummaryKind): Promise<MeetingListItem> {
   if (!/\.(txt|md)$/i.test(file.name)) throw new Error(TEXT_IMPORT_ERRORS.invalid_text_file_type);
   if (file.size > MAX_TEXT_FILE_BYTES) throw new Error(TEXT_IMPORT_ERRORS.text_file_too_large);
 
@@ -101,10 +130,10 @@ export async function importTextFile(file: File, language: LanguageCode): Promis
   if (!text.trim()) throw new Error(TEXT_IMPORT_ERRORS.empty_text_file);
 
   const failed = "Could not import the text file. Please try again.";
-  const res = await fetch(`${httpBase()}/imports/text`, {
+  const res = await backendRequest(`/imports/text`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ filename: file.name, text, language }),
+    body: JSON.stringify({ filename: file.name, text, language, summary_kind: summaryKind }),
   }).catch(() => { throw new Error(failed); });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
@@ -115,32 +144,32 @@ export async function importTextFile(file: File, language: LanguageCode): Promis
 }
 
 export async function fetchMeetingTranscript(id: string): Promise<TranscriptSegment[]> {
-  const res = await fetch(`${httpBase()}/meetings/${id}/transcript`);
+  const res = await backendRequest(`/meetings/${encodeURIComponent(id)}/transcript`);
   if (!res.ok) throw new Error(`transcript ${res.status}`);
   return res.json();
 }
 
 export async function fetchMeetingSummaries(id: string): Promise<SummarySnapshot[]> {
-  const res = await fetch(`${httpBase()}/meetings/${id}/summaries`);
+  const res = await backendRequest(`/meetings/${encodeURIComponent(id)}/summaries`);
   if (!res.ok) throw new Error(`summaries ${res.status}`);
   return res.json();
 }
 
 export async function fetchMeetingReports(id: string): Promise<ReportRevision[]> {
-  const res = await fetch(`${httpBase()}/meetings/${encodeURIComponent(id)}/reports`);
+  const res = await backendRequest(`/meetings/${encodeURIComponent(id)}/reports`);
   if (!res.ok) throw new Error(`reports ${res.status}`);
   return res.json();
 }
 
 export async function fetchFinalSummaryJob(id: string): Promise<FinalSummaryJob | null> {
-  const res = await fetch(`${httpBase()}/meetings/${encodeURIComponent(id)}/final-summary-job`);
+  const res = await backendRequest(`/meetings/${encodeURIComponent(id)}/final-summary-job`);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`final summary job ${res.status}`);
   return res.json();
 }
 
 export async function retryFinalSummaryJob(id: string): Promise<FinalSummaryJob> {
-  const res = await fetch(`${httpBase()}/meetings/${encodeURIComponent(id)}/final-summary-job/retry`, { method: "POST" });
+  const res = await backendRequest(`/meetings/${encodeURIComponent(id)}/final-summary-job/retry`, { method: "POST" });
   if (!res.ok) throw new Error(`retry final summary ${res.status}`);
   return res.json();
 }
@@ -192,10 +221,16 @@ export function summaryFailureMessage(error: SummaryGenerationError, translate: 
   return error.location ? `${message} ${translate("Location: {0}", error.location)}` : message;
 }
 
-export async function generateMeetingReport(id: string): Promise<ReportRevision> {
+export async function generateMeetingReport(id: string, summaryKind?: SummaryKind): Promise<ReportRevision> {
   let res: Response;
   try {
-    res = await fetch(`${httpBase()}/meetings/${encodeURIComponent(id)}/reports/generate`, { method: "POST" });
+    res = await backendRequest(`/meetings/${encodeURIComponent(id)}/reports/generate`, {
+      method: "POST",
+      ...(summaryKind && {
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ summary_kind: summaryKind }),
+      }),
+    });
   } catch {
     throw new SummaryGenerationError("model_connection");
   }
@@ -213,7 +248,7 @@ export async function generateMeetingReport(id: string): Promise<ReportRevision>
 }
 
 export async function fetchMeetingNotes(id: string): Promise<Note[]> {
-  const res = await fetch(`${httpBase()}/meetings/${id}/notes`);
+  const res = await backendRequest(`/meetings/${encodeURIComponent(id)}/notes`);
   if (!res.ok) throw new Error(`notes ${res.status}`);
   return res.json();
 }
@@ -229,7 +264,7 @@ export async function requestMeetingExport(id: string, input: ExportMeetingInput
   const params = new URLSearchParams();
   if (input.bilingual) params.set("bilingual", "true");
   if (input.target_language) params.set("target_language", input.target_language);
-  const res = await fetch(`${httpBase()}/meetings/${encodeURIComponent(id)}/export${params.size ? `?${params}` : ""}`, {
+  const res = await backendRequest(`/meetings/${encodeURIComponent(id)}/export${params.size ? `?${params}` : ""}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -238,12 +273,12 @@ export async function requestMeetingExport(id: string, input: ExportMeetingInput
 }
 
 export async function deleteMeeting(id: string): Promise<void> {
-  const res = await fetch(`${httpBase()}/meetings/${id}`, { method: "DELETE" });
+  const res = await backendRequest(`/meetings/${encodeURIComponent(id)}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`delete ${res.status}`);
 }
 
-export async function testLlm(input: { api_key: string; base_url?: string; model?: string }): Promise<TestLlmResult> {
-  const res = await fetch(`${httpBase()}/config/test-llm`, {
+export async function testLlm(input: { api_key?: string; base_url?: string; model?: string; provider?: string }): Promise<TestLlmResult> {
+  const res = await backendRequest(`/config/test-llm`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -252,18 +287,66 @@ export async function testLlm(input: { api_key: string; base_url?: string; model
   return res.json();
 }
 
-export async function fetchOllamaModels(): Promise<{ok: boolean; models: string[]; error?: string}> {
-  const res = await fetch(`${httpBase()}/config/ollama-models`);
-  if (!res.ok) throw new Error(`Ollama models HTTP ${res.status}`);
+export interface LocalModelList {
+  ok: boolean;
+  models: string[];
+  error?: string;
+}
+
+export async function fetchLocalModels(lmStudio: boolean, input: { api_key?: string; base_url: string }): Promise<LocalModelList> {
+  const res = lmStudio
+    ? await backendRequest(`/config/lm-studio-models`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    })
+    : await backendRequest(`/config/ollama-models`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
-export function reportHtmlUrl(report: ReportRevision): string {
-  return `${httpBase()}/meetings/${encodeURIComponent(report.meeting_id)}/reports/${encodeURIComponent(report.report_id)}/${report.revision}/html`;
+function reportHtmlUrl(report: ReportRevision): string {
+  return `/meetings/${encodeURIComponent(report.meeting_id)}/reports/${encodeURIComponent(report.report_id)}/${report.revision}/html`;
+}
+
+export interface LessonExercise {
+  id: string;
+  part_id: string;
+  question: string;
+  options: string[];
+  correct_index: number;
+  explanation: string;
+  source_quote: string;
+}
+
+function exerciseUrl(report: ReportRevision): string {
+  return reportHtmlUrl(report).replace(/\/html$/, "/exercises");
+}
+
+export async function fetchLessonExercises(report: ReportRevision): Promise<LessonExercise[]> {
+  const response = await backendRequest(exerciseUrl(report));
+  if (!response.ok) throw new Error("Could not load lesson exercises.");
+  return response.json();
+}
+
+export async function addLessonExercise(report: ReportRevision, partId: string, requestId: string): Promise<LessonExercise> {
+  const response = await backendRequest(exerciseUrl(report), {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ part_id: partId, request_id: requestId }),
+  });
+  if (response.status === 503) throw new Error("Configure a summary model in Settings to add an exercise.");
+  if (!response.ok) throw new Error("Could not add the exercise. Please try again.");
+  return response.json();
 }
 
 export async function fetchReportMarkdown(report: ReportRevision): Promise<string> {
-  const response = await fetch(reportHtmlUrl(report).replace(/\/html$/, "/markdown"));
+  const response = await backendRequest(reportHtmlUrl(report).replace(/\/html$/, "/markdown"));
   if (!response.ok) throw new Error(`report markdown ${response.status}`);
+  return response.text();
+}
+
+export async function fetchReportHtml(report: ReportRevision, signal: AbortSignal): Promise<string> {
+  const response = await backendRequest(reportHtmlUrl(report), { signal });
+  if (!response.ok) throw new Error(`report HTML ${response.status}`);
   return response.text();
 }

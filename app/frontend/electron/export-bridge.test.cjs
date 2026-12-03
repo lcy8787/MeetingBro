@@ -9,7 +9,7 @@ function loadApi(bridge, fetch) {
   const source = fs.readFileSync(path.join(__dirname, "..", "src", "system", "backendApi.ts"), "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
-  vm.runInNewContext(code, { exports, window: { meetingbro: bridge }, fetch, URLSearchParams });
+  vm.runInNewContext(code, { exports, window: { meetingbro: bridge }, fetch, URLSearchParams, Headers });
   return exports;
 }
 

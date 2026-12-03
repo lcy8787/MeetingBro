@@ -1,3 +1,4 @@
+export type SummaryKind = "meeting" | "lesson";
 export type LanguageCode = "zh" | "en" | "de";
 
 export type SummaryType =
@@ -102,6 +103,7 @@ export interface ReportDocument {
 }
 
 export interface SummaryReportV2 {
+  summary_kind?: SummaryKind | null;
   schema_version: "2.0";
   archetype: "lecture_knowledge" | "language_drill" | "exam_prep" | "seminar_debate" | "meeting_decision" | "general_recap";
   theme: "ocean_blue" | "jade_teal" | "indigo_violet" | "amber_warm" | "slate_minimal";
@@ -111,6 +113,16 @@ export interface SummaryReportV2 {
   generation_method: "llm";
   coverage: "complete" | "partial";
   warnings: string[];
+}
+
+export function isCompletedLessonReport(
+  report: ReportRevision, kind?: SummaryKind | null, endedAt?: string | null, jobCreatedAt?: string,
+): boolean {
+  if (kind !== "lesson" || !endedAt || report.report_type !== "meeting"
+      || report.document.schema_version !== "2.0" || report.document.summary_kind !== "lesson") return false;
+  const ended = Date.parse(endedAt);
+  const ready = jobCreatedAt ? Math.min(ended, Date.parse(jobCreatedAt)) : ended;
+  return Date.parse(report.created_at) >= ready;
 }
 
 export function reportTitle(doc: ReportDocument | SummaryReportV2): string {

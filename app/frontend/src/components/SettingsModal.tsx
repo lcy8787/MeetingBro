@@ -3,10 +3,11 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import "../recorderSettings.css";
 import type { AppSettings } from "../meetingbro-bridge";
-import { fetchConfig, testLlm, fetchOllamaModels } from "../system/backendApi";
-import type { BackendConfig, TestLlmResult } from "../system/backendApi";
+import { fetchConfig, testLlm, fetchLocalModels } from "../system/backendApi";
+import type { BackendConfig, LocalModelList, TestLlmResult } from "../system/backendApi";
 
 type SettingsTab = "recording" | "models" | "diagnostics";
+type SettingsDraft = AppSettings & { llm: AppSettings["llm"] & { apiKey?: string } };
 
 interface SettingsModalProps {
   open: boolean;
@@ -20,9 +21,21 @@ interface SettingsModalProps {
 const PROVIDER_PRESETS: Record<string, { baseUrl: string; model: string }> = {
   OpenAI: { baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
   Ollama: { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:3b" },
+  "LM Studio": { baseUrl: "http://127.0.0.1:1234/v1", model: "" },
   OpenRouter: { baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/auto" },
   LongCat: { baseUrl: "https://api.longcat.chat/openai", model: "LongCat-Flash-Chat" },
 };
+
+function localServerPort(baseUrl: string): string | undefined {
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+      return url.port;
+    }
+  } catch {
+    // The Base URL can be incomplete while the user types.
+  }
+}
 
 export function SettingsModal({ open, ...props }: SettingsModalProps) {
   return open ? <SettingsDialog {...props} /> : null;
@@ -41,12 +54,13 @@ function SettingsDialog({ onClose, sessionActive, recordingControls, diagnostics
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const bridge = typeof window !== "undefined" ? window.meetingbro : undefined;
-  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [settings, setSettings] = useState<SettingsDraft | null>(null);
   const [config, setConfig] = useState<BackendConfig | null>(null);
-  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
-  const [ollamaStatus, setOllamaStatus] = useState<string>("");
+  const [modelList, setModelList] = useState<LocalModelList | null>(null);
+  const [refreshingModels, setRefreshingModels] = useState(false);
+  const modelRequest = useRef(0);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<TestLlmResult | null>(null);
+  const [connectionTest, setConnectionTest] = useState<{ llm: AppSettings["llm"]; result: TestLlmResult } | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveNote, setSaveNote] = useState<string | null>(null);
 
@@ -87,25 +101,62 @@ function SettingsDialog({ onClose, sessionActive, recordingControls, diagnostics
   }
 
   const hasBridge = Boolean(bridge?.saveSettings);
+  const localPort = localServerPort(settings?.llm.baseUrl ?? "");
+  const lmStudio = settings?.llm.provider === "lmstudio" || localPort === "1234";
+  const localProvider = lmStudio ? "LM Studio" : "Ollama";
+  const activePreset = lmStudio ? "LM Studio"
+    : Object.entries(PROVIDER_PRESETS).find(([, preset]) => preset.baseUrl === settings?.llm.baseUrl)?.[0] ?? "";
+  const testResult = connectionTest?.llm === settings?.llm ? connectionTest?.result : null;
 
   const update = (patch: Partial<AppSettings>) => setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
-  const updateLlm = (patch: Partial<AppSettings["llm"]>) =>
+  const updateLlm = (patch: Partial<SettingsDraft["llm"]>) => {
+    if (patch.baseUrl !== undefined || "apiKey" in patch || patch.provider !== undefined) {
+      modelRequest.current += 1;
+      setModelList(null);
+      setRefreshingModels(false);
+    }
     setSettings((prev) => (prev ? { ...prev, llm: { ...prev.llm, ...patch } } : prev));
+  };
 
   const applyProvider = (name: string) => {
     const preset = PROVIDER_PRESETS[name];
-    if (preset) updateLlm({ baseUrl: preset.baseUrl, model: preset.model });
+    if (preset) updateLlm({
+      ...preset,
+      provider: name === "LM Studio" ? "lmstudio" : "",
+      ...(preset.baseUrl !== settings?.llm.baseUrl ? { apiKey: undefined } : {}),
+    });
+  };
+
+  const refreshLocalModels = async () => {
+    if (!settings) return;
+    const request = ++modelRequest.current;
+    setRefreshingModels(true);
+    setModelList(null);
+    try {
+      const result = await fetchLocalModels(lmStudio, { api_key: settings.llm.apiKey, base_url: settings.llm.baseUrl });
+      if (request === modelRequest.current) setModelList(result);
+    } catch (err) {
+      if (request === modelRequest.current) setModelList({ ok: false, models: [], error: (err as Error).message });
+    } finally {
+      if (request === modelRequest.current) setRefreshingModels(false);
+    }
   };
 
   const onTest = async () => {
     if (!settings) return;
+    const llm = settings.llm;
     setTesting(true);
-    setTestResult(null);
+    setConnectionTest(null);
     try {
-      const result = await testLlm({ api_key: settings.llm.apiKey, base_url: settings.llm.baseUrl, model: settings.llm.model });
-      setTestResult(result);
+      const result = await testLlm({
+        api_key: llm.apiKey,
+        base_url: llm.baseUrl,
+        model: llm.model,
+        provider: lmStudio ? "lmstudio" : undefined,
+      });
+      setConnectionTest({ llm, result });
     } catch (err) {
-      setTestResult({ ok: false, error: (err as Error).message });
+      setConnectionTest({ llm, result: { ok: false, error: (err as Error).message } });
     } finally {
       setTesting(false);
     }
@@ -116,7 +167,9 @@ function SettingsDialog({ onClose, sessionActive, recordingControls, diagnostics
     setSaving(true);
     setSaveNote(null);
     try {
-      const res = await bridge.saveSettings(settings);
+      const { hasApiKey, ...llm } = settings.llm;
+      const res = await bridge.saveSettings({ ...settings, llm: { ...llm, provider: lmStudio ? "lmstudio" : "" } });
+      setSettings(res.settings);
       if (res.requiresManualRestart) setSaveNote("Saved. This backend was started externally; restart that backend to apply changes.");
       else if (res.restarted) setSaveNote("Saved. Restarting the backend to apply changes…");
       else if (res.startupChanged && sessionActive) setSaveNote("Saved. Changes apply after the current session ends and the backend restarts.");
@@ -176,7 +229,7 @@ function SettingsDialog({ onClose, sessionActive, recordingControls, diagnostics
             <section className="settings-section">
               <h3>{t("AI summaries (optional)")}</h3>
               <p className="settings-hint">{chinese ? "選擇 OpenRouter，填入 API Key 及模型 ID，即可產生互動 HTML 總結。使用雲端供應商時，逐字稿會傳送至該供應商。" : "Choose OpenRouter and enter an API key and model ID for interactive HTML summaries. Cloud providers receive the transcript."}</p>
-              <p className="settings-hint">{t("Choose an installed local Ollama model for private summaries. Other providers require their own settings.")}</p>
+              <p className="settings-hint">{t("Choose LM Studio or Ollama to generate summaries on this computer.")}</p>
               <p className="settings-hint">{t("Use Generate summary or the automatic summary switch on the summary page. Without a successful model result, only the transcript is available.")}</p>
               <label className="settings-field">
                 <span>{t("Inference resource mode")}</span>
@@ -187,14 +240,21 @@ function SettingsDialog({ onClose, sessionActive, recordingControls, diagnostics
               </label>
               <label className="settings-field">
                 <span>{t("Provider preset")}</span>
-                <select onChange={(e) => applyProvider(e.target.value)} value={Object.entries(PROVIDER_PRESETS).find(([, preset]) => preset.baseUrl === settings.llm.baseUrl)?.[0] ?? ""}>
+                <select onChange={(e) => applyProvider(e.target.value)} value={activePreset}>
                   <option value="" disabled>{t("Choose…")}</option>
                   {Object.keys(PROVIDER_PRESETS).map((name) => <option key={name} value={name}>{name}</option>)}
                 </select>
               </label>
+              {lmStudio && <p className="settings-hint">{t("Start the local server in LM Studio’s Developer tab, then refresh the model list.")}</p>}
               <label className="settings-field">
-                <span>{t("API key")}</span>
-                <input type="password" value={settings.llm.apiKey} placeholder={config?.llm_key_masked ?? "sk-…"} onChange={(e) => updateLlm({ apiKey: e.target.value })} />
+                <span>{lmStudio ? t("API token (if required)") : t("API key")}</span>
+                <input type="password" value={settings.llm.apiKey ?? ""}
+                  placeholder={settings.llm.hasApiKey && settings.llm.apiKey === undefined ? "••••••••" : undefined}
+                  onChange={(e) => updateLlm({ apiKey: e.target.value || undefined })} />
+                {settings.llm.hasApiKey && <button type="button" className="settings-btn"
+                  onClick={() => updateLlm({ apiKey: settings.llm.apiKey === "" ? undefined : "" })}>
+                  {t(settings.llm.apiKey === "" ? "Key will be removed on save" : "Remove saved key")}
+                </button>}
               </label>
               <label className="settings-field">
                 <span>{t("Base URL")}</span>
@@ -205,26 +265,29 @@ function SettingsDialog({ onClose, sessionActive, recordingControls, diagnostics
                 <input type="text" value={settings.llm.model} onChange={(e) => updateLlm({ model: e.target.value })} />
               </label>
               <div className="settings-actions-inline">
-                <button type="button" className="settings-btn" onClick={async () => {
-                  try {
-                    const result = await fetchOllamaModels();
-                    setOllamaModels(result.models);
-                    setOllamaStatus(result.ok ? (chinese ? `已找到 ${result.models.length} 個模型` : `${result.models.length} models found`) : `Ollama: ${result.error}`);
-                  } catch (err) { setOllamaStatus(`Ollama: ${(err as Error).message}`); }
-                }}>{chinese ? "重新整理本機 Ollama 模型" : "Refresh local Ollama models"}</button>
-                {ollamaModels.length > 0 && <select aria-label={chinese ? "Ollama 模型" : "Ollama model"} value={ollamaModels.includes(settings.llm.model) ? settings.llm.model : ""} onChange={(e) => updateLlm({baseUrl: "http://127.0.0.1:11434/v1", model: e.target.value})}>
-                  <option value="" disabled>{chinese ? "選擇已安裝的模型" : "Select installed model"}</option>
-                  {ollamaModels.map((model) => <option key={model} value={model}>{model}</option>)}
+                <button type="button" className="settings-btn" disabled={refreshingModels} onClick={refreshLocalModels}>
+                  {refreshingModels ? t("Loading…") : t("Refresh local {0} models", localProvider)}
+                </button>
+                {!!modelList?.models.length && <select aria-label={t("{0} model", localProvider)} value={modelList.models.includes(settings.llm.model) ? settings.llm.model : ""} onChange={(e) => updateLlm(lmStudio || settings.llm.baseUrl === PROVIDER_PRESETS.Ollama.baseUrl
+                  ? { model: e.target.value }
+                  : { baseUrl: PROVIDER_PRESETS.Ollama.baseUrl, model: e.target.value })}>
+                  <option value="" disabled>{t("Select installed model")}</option>
+                  {modelList.models.map((model) => <option key={model} value={model}>{model}</option>)}
                 </select>}
-                {ollamaStatus && <span>{ollamaStatus}</span>}
+                {modelList && (
+                  <span role="status">{modelList.ok
+                    ? modelList.models.length ? t("{0} models found", modelList.models.length) : t("No models found. Download or load a model in {0} first.", localProvider)
+                    : t(modelList.error ?? "Could not load models.")}</span>
+                )}
               </div>
               <div className="settings-actions-inline">
-                <button type="button" className="settings-btn" onClick={onTest} disabled={testing || (!settings.llm.apiKey && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(settings.llm.baseUrl))}>
+                <button type="button" className="settings-btn" onClick={onTest} disabled={testing || (lmStudio
+                  ? !settings.llm.model.trim() : !(settings.llm.apiKey ?? settings.llm.hasApiKey) && localPort !== "11434")}>
                   {testing ? t("Testing…") : t("Test connection")}
                 </button>
                 {testResult && (
                   <span className={`settings-test ${testResult.ok ? "is-ok" : "is-error"}`}>
-                    {testResult.ok ? t("✓ Connected ({0} ms)", testResult.latency_ms) : `✗ ${testResult.error}`}
+                    {testResult.ok ? t("✓ Connected ({0} ms)", testResult.latency_ms) : `✗ ${t(testResult.error ?? "Could not connect.")}`}
                   </span>
                 )}
               </div>

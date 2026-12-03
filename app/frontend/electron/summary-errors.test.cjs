@@ -13,7 +13,7 @@ function load(sourcePath, globals = {}) {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
   } }).outputText;
   const exports = {};
-  vm.runInNewContext(code, { exports, require, URLSearchParams, window: {}, ...globals });
+  vm.runInNewContext(code, { exports, require, URLSearchParams, Headers, window: {}, ...globals });
   return exports;
 }
 

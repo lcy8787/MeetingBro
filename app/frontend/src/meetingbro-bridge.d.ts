@@ -20,9 +20,20 @@ export interface BackendInfo {
 }
 
 export interface LlmSettings {
-  apiKey: string;
+  hasApiKey: boolean;
   baseUrl: string;
   model: string;
+  provider?: "" | "lmstudio";
+}
+
+export type SettingsPatch = Partial<Omit<AppSettings, "llm">> & {
+  llm?: Partial<Omit<LlmSettings, "hasApiKey">> & { apiKey?: string };
+};
+
+export interface BackendAccess {
+  httpBase: string;
+  wsBase: string;
+  token: string;
 }
 
 export interface AppSettings {
@@ -46,8 +57,7 @@ export interface SaveSettingsResult {
 }
 
 export interface MeetingBroBridge {
-  backendHttp: string;
-  backendWs: string;
+  getBackendAccess: () => BackendAccess | null;
   selectExportDirectory?: (suggestedName?: string) => Promise<string | null>;
   exportMeeting?: (meetingId: string, input: ExportMeetingInput) => Promise<ExportRequestResult>;
   revealExport?: (id: string) => Promise<{ ok: boolean }>;
@@ -60,7 +70,7 @@ export interface MeetingBroBridge {
   setSessionActive: (active: boolean) => void;
 
   getSettings: () => Promise<AppSettings>;
-  saveSettings: (partial: Partial<AppSettings>) => Promise<SaveSettingsResult>;
+  saveSettings: (partial: SettingsPatch) => Promise<SaveSettingsResult>;
 }
 
 declare global {

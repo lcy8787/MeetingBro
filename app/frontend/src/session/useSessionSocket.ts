@@ -9,13 +9,13 @@ import type {
   SessionEvent,
   SessionStatePayload,
   SessionState,
+  SummaryKind,
   SummarySnapshot,
   SummaryType,
   TranscriptSegment,
 } from "../types";
-import { fetchFinalSummaryJob, fetchMeetingReports, fetchMeetingSummaries, fetchMeetingTranscript, requestMeetingExport } from "../system/backendApi";
+import { backendRequest, fetchFinalSummaryJob, fetchMeetingReports, fetchMeetingSummaries, fetchMeetingTranscript, openBackendSocket, requestMeetingExport } from "../system/backendApi";
 
-const DEFAULT_WS = "ws://127.0.0.1:8765/ws/session";
 const VOCABULARY_STORAGE_KEY = "meetingbro.vocabulary";
 const PREVIEW_FORMAL_COVER_TOLERANCE_SECONDS = 0.3;
 const MAX_PREVIEW_STACK = 2;
@@ -73,6 +73,7 @@ export interface SaveNoteInput {
 export interface SessionOptions {
   enabled?: boolean;
   source?: string;           // "mic" | "loopback" | "system" | "mixed"
+  summaryKind?: SummaryKind;
   summaryLanguage?: string;  // "en" | "zh" | "de"
   speechLanguage?: string;   // "auto" | "en" | "zh" | "de"
   subtitleLanguage?: string; // "off" | "en" | "zh" | "de"
@@ -155,6 +156,7 @@ export function useSessionSocket(options: SessionOptions = {}): SessionView {
   const enabled = options.enabled ?? true;
   const source = options.source ?? "loopback";
   const summaryLanguage = options.summaryLanguage ?? "zh";
+  const summaryKind = options.summaryKind;
   const speechLanguage = options.speechLanguage ?? "auto";
   const subtitleLanguage = options.subtitleLanguage ?? "off";
   const runtimeProfile = options.runtimeProfile ?? "balanced";
@@ -465,8 +467,8 @@ export function useSessionSocket(options: SessionOptions = {}): SessionView {
     setSessionStartedAt(null);
     setState("starting");
 
-    const base = window.meetingbro?.backendWs ?? "ws://127.0.0.1:8765";
     const params = new URLSearchParams({ source, summary_language: summaryLanguage, runtime_profile: runtimeProfile });
+    if (summaryKind) params.set("summary_kind", summaryKind);
     if (speechLanguage !== "auto") params.set("forced_language", speechLanguage);
     if (audioDevice) params.set("audio_device", audioDevice);
     if (loopbackDevice) params.set("loopback_device", loopbackDevice);
@@ -483,8 +485,7 @@ export function useSessionSocket(options: SessionOptions = {}): SessionView {
     const connect = (resume: boolean) => {
       const attemptParams = new URLSearchParams(params);
       if (resume) attemptParams.set("reconnect", "true");
-      const url = `${base}/ws/session?${attemptParams.toString()}`;
-      const ws = new WebSocket(url.startsWith("ws") ? url : DEFAULT_WS);
+      const ws = openBackendSocket("/ws/session", attemptParams);
       activeSocket = ws;
       wsRef.current = ws;
       ws.onopen = () => { reconnectAttempts = 0; setConnected(true); };
@@ -677,8 +678,7 @@ export function useSessionSocket(options: SessionOptions = {}): SessionView {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "stop" }));
     } else if (sessionTokenRef.current) {
-      const base = window.meetingbro?.backendHttp ?? "http://127.0.0.1:8765";
-      void fetch(`${base}/sessions/stop`, {
+      void backendRequest("/sessions/stop", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_token: sessionTokenRef.current }),
       }).then((response) => {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useI18n } from "../i18n";
+import { openBackendSocket } from "../system/backendApi";
 
 export function AudioLevelMeter({ level = 0, running = true }: { level?: number; running?: boolean }) {
   const { language } = useI18n();
@@ -19,9 +20,8 @@ export function InputLevelPreview({ source, micDevice, speakerName, active, leve
   useEffect(() => {
     if (active) return;
     setPreview(0); setError(false);
-    const url = new URL("/ws/audio-level", window.meetingbro?.backendWs ?? "ws://127.0.0.1:8765");
-    url.search = new URLSearchParams({ source, mic_device: micDevice, speaker_name: speakerName }).toString();
-    const ws = new WebSocket(url);
+    const params = new URLSearchParams({ source, mic_device: micDevice, speaker_name: speakerName });
+    const ws = openBackendSocket("/ws/audio-level", params);
     ws.onmessage = event => {
       try {
         const value = JSON.parse(event.data);

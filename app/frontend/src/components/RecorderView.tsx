@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import { t, uiLocale, useI18n } from "../i18n";
-import { reportTitle } from "../types";
+import { isCompletedLessonReport, reportTitle } from "../types";
 import { fetchReportMarkdown, deleteMeeting, exportMeetingById, importTextFile, retryFinalSummaryJob, SummaryGenerationError } from "../system/backendApi";
-import type { FinalSummaryJob, LanguageCode, ReportRevision, SessionState, SummarySnapshot, TranscriptSegment } from "../types";
+import type { FinalSummaryJob, LanguageCode, ReportRevision, SessionState, SummaryKind, SummarySnapshot, TranscriptSegment } from "../types";
 import { ReportView } from "./ReportView";
 import { blockText } from "./reportComponents";
 import { AudioLevelMeter } from "./AudioLevelMeter";
 import { useRecordingHistory } from "./useRecordingHistory";
 import { useSummaryGeneration } from "./useSummaryGeneration";
 import { RecorderNotice } from "./RecorderNotice";
+import { SummaryKindSelect, summaryKindLabel } from "./SummaryKindSelect";
 import { SummaryFailureNotice } from "./SummaryFailureNotice";
 import type { Notice, NoticeFeedback } from "./RecorderNotice";
 import "../recorder.css";
@@ -31,8 +32,9 @@ interface RecorderProps {
   liveTranscript: ReactNode;
   liveExtras: ReactNode;
   summaryLanguage: LanguageCode;
+  sessionSummaryKind?: SummaryKind;
   summaryOnly?: boolean;
-  onStart: () => void;
+  onStart: (summaryKind: SummaryKind) => void;
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
@@ -137,6 +139,9 @@ export function RecorderView(props: RecorderProps) {
   const [mobileDrawer, setMobileDrawer] = useState(false);
   const drawer = narrow ? mobileDrawer : desktopDrawer;
   const setDrawer = narrow ? setMobileDrawer : setDesktopDrawer;
+  const [entryKind, setEntryKind] = useState<SummaryKind | "">("");
+  const [legacyKind, setLegacyKind] = useState<SummaryKind | "">("");
+  useEffect(() => { if (props.active) setEntryKind(""); }, [props.active]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [deletedId, setDeletedId] = useState<string | null>(null);
   const currentId = props.meetingId === deletedId ? null : props.meetingId;
@@ -231,6 +236,8 @@ export function RecorderView(props: RecorderProps) {
 
   const item = history.list?.find(row => row.id === viewedId);
   const imported = !!item?.source_filename;
+  const storedKind = item?.summary_kind ?? (viewingCurrent ? props.sessionSummaryKind : undefined);
+  useEffect(() => setLegacyKind(""), [viewedId]);
   const previousJob = savedId ? detail?.job : props.finalJob;
   const generatedReport = viewedId ? generation.reports[viewedId] : null;
   const latestReport = newestReport([
@@ -255,8 +262,8 @@ export function RecorderView(props: RecorderProps) {
   const blank = !viewedId && !props.active;
   const readyToCopy = (tab === "transcript" && transcript.length > 0) || (tab === "summary" && !!(summary || report));
   const generateSummary = async () => {
-    if (!viewedId) return;
-    const result = await generation.generate(viewedId);
+    if (!viewedId || (!storedKind && !legacyKind)) return;
+    const result = await generation.generate(viewedId, storedKind ? undefined : legacyKind || undefined);
     if (result && savedId) history.refreshDetail();
   };
   const run = async (action: () => Promise<void>) => {
@@ -301,11 +308,12 @@ export function RecorderView(props: RecorderProps) {
   const handleTextFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
-    if (!file || importing) return;
+    if (!file || importing || !entryKind) return;
     setImporting(true);
     setNotice(null);
     try {
-      const meeting = await importTextFile(file, props.summaryLanguage);
+      const meeting = await importTextFile(file, props.summaryLanguage, entryKind);
+      setEntryKind("");
       select(meeting.id);
       setTab("summary");
       history.refreshList();
@@ -317,7 +325,11 @@ export function RecorderView(props: RecorderProps) {
     }
   };
   const settings = () => { setMobileDrawer(false); props.onSettings(); };
-  const start = () => { setMobileDrawer(false); props.onStart(); };
+  const start = () => {
+    if (!entryKind) return;
+    setMobileDrawer(false);
+    props.onStart(entryKind);
+  };
   const transport = <div className="mb-transport">
     <button type="button" onClick={props.state === "paused" ? props.onResume : props.onPause}
       disabled={props.state !== "running" && props.state !== "paused"}>
@@ -332,12 +344,13 @@ export function RecorderView(props: RecorderProps) {
         <button type="button" className="mb-collapse" aria-label={t("Hide history")} title={t("Hide history")} onClick={() => setDrawer(false)}>‹</button>
       </div>
       <h1>{t("AI recorder")}</h1>
+      <SummaryKindSelect value={entryKind} onChange={setEntryKind} />
       {props.active ? <><div className="mb-record-status">{sessionTitle} · {clock(props.elapsed)} <AudioLevelMeter level={props.audioLevel} running={props.state === "running"} /></div>{transport}</>
-        : <button type="button" className="mb-start" onClick={start} disabled={!props.ready || importing}>
+        : <button type="button" className="mb-start" onClick={start} disabled={!props.ready || importing || !entryKind}>
           <span className="mb-mic" aria-hidden="true" />{t("Start recording")}
         </button>}
       <button type="button" className="mb-text-import" onClick={() => textFileInput.current?.click()}
-        disabled={!props.ready || importing} aria-busy={importing}>
+        disabled={!props.ready || importing || !entryKind} aria-busy={importing}>
         <span aria-hidden="true" className="mb-page-icon" />{t(importing ? "Importing text file…" : "Import text file")}
       </button>
       <input ref={textFileInput} type="file" accept=".txt,.md" onChange={event => void handleTextFile(event)} hidden />
@@ -359,7 +372,7 @@ export function RecorderView(props: RecorderProps) {
             y: Math.max(8, Math.min(event.clientY || rect.bottom, window.innerHeight - 64)) });
         }}
         onClick={() => select(row.id)}><strong>{row.title || t("Untitled recording")}</strong>
-        <small>{dateLabel(row.started_at)}</small></button>)}
+        <small>{dateLabel(row.started_at)}{row.summary_kind && ` · ${summaryKindLabel(row.summary_kind)}`}</small></button>)}
     </div>
     {contextMenu && <div className="mb-context-menu" ref={menuRef} role="menu" aria-label={t("Recording actions")}
       style={{ left: contextMenu.x, top: contextMenu.y }}>
@@ -394,9 +407,11 @@ export function RecorderView(props: RecorderProps) {
       </header>
       {isLive && <div className="mb-input-status"><AudioLevelMeter level={props.audioLevel} running={props.state === "running"} /><span>{props.state === "paused" ? t("Paused") : t("Input level")}</span></div>}
       <div className="mb-scroll" ref={scroll}>
-        {tab === "summary" && <div className="mb-summary-controls">
+        {tab === "summary" && !blank && <div className="mb-summary-controls">
           <div className="mb-summary-controls__actions">
-            <button type="button" className="mb-primary" disabled={busy || generation.busy || loading || (imported && jobPending) || !viewedId || !transcript.some(s => !!s.text.trim())}
+            {storedKind ? <span>{summaryKindLabel(storedKind)}</span>
+              : !loading && viewedId && <SummaryKindSelect value={legacyKind} onChange={setLegacyKind} />}
+            <button type="button" className="mb-primary" disabled={busy || generation.busy || loading || (jobPending && (imported || !storedKind)) || !viewedId || (!storedKind && !legacyKind) || !transcript.some(s => !!s.text.trim())}
               aria-busy={generation.busy} onClick={() => void generateSummary()}>{t(generation.busy ? "Generating summary…" : "Generate summary")}</button>
             {!imported && <label className="mb-summary-auto"><input type="checkbox" role="switch" checked={generation.automatic}
               onChange={event => generation.setAutomatic(event.target.checked)} />{t("Automatically generate summaries")}</label>}
@@ -407,14 +422,15 @@ export function RecorderView(props: RecorderProps) {
             <p>{t("Stopping a recording automatically generates one final summary after the transcript is saved, even when automatic updates are off. Model API charges may apply.")}</p>
             {generation.busy && <p role="status">{t("The current model request will finish even if automatic summaries are turned off.")}</p>}
           </>}
-          {generation.error && generation.errorMeetingId === viewedId && <SummaryFailureNotice error={generation.error} disabled={busy || generation.busy || loading || !viewedId}
+          {generation.error && generation.errorMeetingId === viewedId && <SummaryFailureNotice error={generation.error} disabled={busy || generation.busy || loading || !viewedId || (!storedKind && !legacyKind)}
             retry={() => void generateSummary()} settings={props.onModelSettings ?? props.onSettings} />}
         </div>}
         {blank && <div className="mb-empty">
           <div className="mb-empty-mark"><Wave large /></div>
           <h2>{t("Start a recording")}</h2>
           <p>{t("Your transcript and summary will appear here.")}</p>
-          <button className="mb-primary" type="button" onClick={start} disabled={!props.ready || importing}>{t("Start recording")}</button>
+          {!drawer && <SummaryKindSelect value={entryKind} onChange={setEntryKind} />}
+          <button className="mb-primary" type="button" onClick={start} disabled={!props.ready || importing || !entryKind}>{t("Start recording")}</button>
         </div>}
         {!blank && <div className="mb-document">
           {tab === "transcript" && <header className="mb-doc-heading"><small>{t("Original text")}</small>
@@ -436,8 +452,8 @@ export function RecorderView(props: RecorderProps) {
               {job.error && !job.error_code && ` · ${t(job.error)}`}
             </p>}
             {job?.status === "failed" && <SummaryFailureNotice error={new SummaryGenerationError(job.error_code ?? undefined, job.error_location)}
-              disabled={busy || generation.busy} settings={props.onModelSettings ?? props.onSettings}
-              retry={() => savedId ? void run(async () => { await retryFinalSummaryJob(savedId); history.refreshDetail(); }) : void generateSummary()} />}
+              disabled={busy || generation.busy || (!storedKind && !legacyKind)} settings={props.onModelSettings ?? props.onSettings}
+              retry={() => savedId && storedKind ? void run(async () => { await retryFinalSummaryJob(savedId); history.refreshDetail(); }) : void generateSummary()} />}
             {generation.error && generation.errorMeetingId === viewedId && report &&
               <p className="mb-status" role="status">{t("Showing the last successful report. The latest generation attempt failed.")}</p>}
             {savedVersions.length > 1 && report && <label>{t("Summary version")}{" "}
@@ -447,7 +463,8 @@ export function RecorderView(props: RecorderProps) {
                 </option>)}
               </select>
             </label>}
-            {report && <ReportView key={versionKey(report)} report={report} transcript={transcript} />}
+            {report && <ReportView key={versionKey(report)} report={report} transcript={transcript}
+              lesson={!!savedId && isCompletedLessonReport(report, item?.summary_kind, item?.ended_at, previousJob?.created_at)} />}
             {!report && summary && <section className="mb-summary"><h2>{viewedTitle || t("Summary")}</h2><p>{summary.content}</p></section>}
             {!report && !summary && !history.detailError && !(imported && job) && <p className="mb-status">{t(imported ? "No summary yet." : "No model-generated summary yet. Use Generate summary or enable automatic summaries.")}</p>}
 

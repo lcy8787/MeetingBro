@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import sqlite3
+import urllib.error
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ from typing import Annotated, Optional
 from weakref import WeakValueDictionary
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
@@ -27,7 +28,20 @@ from .exporter import export_meeting
 from .hardware import HardwareProfile, detect_hardware_profile
 from .exercises import router as exercise_router
 from .jobs.final_summary import FinalSummaryWorker
-from .llm.openai_compatible import OpenAICompatibleClient, OpenAICompatibleConfig, _load_dotenv_if_present, is_local_ollama_url
+from .local_access import LocalAccessMiddleware, matches_token, valid_token
+from .llm.connection_check import ModelEndpointError, endpoint_parts, open_public_https
+from .llm.openai_compatible import (
+    LLMResponseError,
+    OpenAICompatibleClient,
+    OpenAICompatibleConfig,
+    _load_dotenv_if_present,
+    _open_local_model,
+    is_local_ollama_url,
+    list_lm_studio_models,
+    lm_studio_base_url,
+    lm_studio_selected_in_env,
+    uses_lm_studio,
+)
 from .reports.generator import ReportGenerationError, generate_report
 from .resources.coordinator import InferenceCoordinator
 from .schemas import (
@@ -546,11 +560,16 @@ app = FastAPI(title="MeetingBro backend", version="0.1.0", lifespan=lifespan)
 app.state.report_locks = WeakValueDictionary()
 app.include_router(exercise_router)
 
+CLIENT_ORIGIN = (
+    "meetingbro://app" if os.environ.get("MEETINGBRO_CLIENT_ORIGIN") == "meetingbro://app"
+    else "http://localhost:5173"
+)
+app.add_middleware(LocalAccessMiddleware, origin=CLIENT_ORIGIN)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[CLIENT_ORIGIN],
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
@@ -567,6 +586,7 @@ async def health() -> dict:
     # startup gate off these fields (process-alive + ready), never a fixed timeout.
     return {
         "status": "ok",
+        "authenticated": True,
         "version": "0.1.0",
         "ready": bool(getattr(app.state, "ready", False)),
         "phase": getattr(app.state, "ready_phase", "loading_model"),
@@ -582,8 +602,7 @@ async def health() -> dict:
 def _mask_secret(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
-    tail = value[-4:] if len(value) >= 4 else value
-    return f"••••{tail}"
+    return "••••" if len(value) <= 4 else f"••••{value[-4:]}"
 
 
 @app.get("/audio/devices")
@@ -598,7 +617,14 @@ async def get_config() -> dict:
     # Effective startup config + hardware recommendations. Never returns the LLM
     # key value — only whether one is configured and a masked tail.
     hardware = getattr(app.state, "hardware_profile", None)
-    llm_key = os.environ.get("MEETINGBRO_LLM_API_KEY") or os.environ.get("LONGCAT_API_KEY")
+    llm_base_url = os.environ.get("MEETINGBRO_LLM_BASE_URL", "")
+    llm_model = os.environ.get("MEETINGBRO_LLM_MODEL")
+    llm_key = os.environ.get("MEETINGBRO_LLM_API_KEY")
+    if lm_studio_selected_in_env():
+        llm_configured = bool(lm_studio_base_url(llm_base_url, allow_custom_port=True) and (llm_model or "").strip())
+    else:
+        llm_key = llm_key or os.environ.get("LONGCAT_API_KEY")
+        llm_configured = bool(llm_key or is_local_ollama_url(llm_base_url))
     return {
         "asr_model": os.environ.get("MEETINGBRO_ASR_MODEL", "qwen3"),
         "speech_language_mode": "auto" if getattr(app.state, "asr_engine", "") == "qwen3-gguf" else "selectable",
@@ -610,9 +636,9 @@ async def get_config() -> dict:
         "preview_backend": getattr(app.state, "preview_asr_backend_name", "shared"),
         "port": _env_int("MEETINGBRO_PORT", 8765),
         "cuda_available": bool(getattr(hardware, "cuda_available", False)),
-        "llm_configured": bool(llm_key or is_local_ollama_url(os.environ.get("MEETINGBRO_LLM_BASE_URL", ""))),
+        "llm_configured": llm_configured,
         "llm_key_masked": _mask_secret(llm_key),
-        "llm_model": os.environ.get("MEETINGBRO_LLM_MODEL"),
+        "llm_model": llm_model,
         "llm_base_url": os.environ.get("MEETINGBRO_LLM_BASE_URL"),
         "hardware": {
             "label": getattr(app.state, "runtime_hardware_label", "unknown"),
@@ -624,25 +650,77 @@ async def get_config() -> dict:
     }
 
 
-class TestLlmRequest(BaseModel):
-    api_key: str
+class LlmEndpointRequest(BaseModel):
+    api_key: Optional[str] = None
     base_url: Optional[str] = None
+
+
+class TestLlmRequest(LlmEndpointRequest):
     model: Optional[str] = None
+    provider: str = ""
+
+
+def _endpoint_identity(url: str) -> str:
+    normalized = lm_studio_base_url(url, allow_custom_port=True) or url.strip().rstrip("/")
+    if normalized.startswith("http://localhost:"):
+        return "http://127.0.0.1:" + normalized.removeprefix("http://localhost:")
+    return normalized
+
+
+def _connection_api_key(req: LlmEndpointRequest, base_url: str, *, lm_studio: bool) -> str:
+    if req.api_key is not None:
+        return req.api_key.strip()
+    longcat_key = "" if lm_studio else os.environ.get("LONGCAT_API_KEY", "")
+    configured_url = os.environ.get("MEETINGBRO_LLM_BASE_URL") or (
+        "https://api.longcat.chat/openai" if longcat_key else "https://api.openai.com/v1"
+    )
+    if _endpoint_identity(base_url) == _endpoint_identity(configured_url):
+        return (os.environ.get("MEETINGBRO_LLM_API_KEY") or longcat_key).strip()
+    return ""
 
 
 @app.post("/config/test-llm")
 async def test_llm(req: TestLlmRequest) -> dict:
     # Validate credentials with one tiny chat call. Does not touch global state
     # and never restarts the backend.
-    api_key = (req.api_key or "").strip()
     base_url = (req.base_url or "https://api.openai.com/v1").strip().rstrip("/")
-    if not api_key and is_local_ollama_url(base_url):
-        api_key = "ollama"
-    if not api_key:
-        return {"ok": False, "error": "API key is required."}
-    model = (req.model or "gpt-4o-mini").strip()
+    try:
+        endpoint = endpoint_parts(base_url)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    lm_studio = uses_lm_studio(base_url, req.provider)
+    api_key = _connection_api_key(req, base_url, lm_studio=lm_studio)
+    model = (req.model or "").strip()
+    open_request = None
+    if lm_studio:
+        if not lm_studio_base_url(base_url, allow_custom_port=True):
+            return {"ok": False, "error": "Enter a local LM Studio URL, such as http://127.0.0.1:1234/v1."}
+        if not model:
+            return {"ok": False, "error": "Choose an LM Studio model first."}
+    else:
+        ollama = is_local_ollama_url(base_url)
+        configured_local = (
+            endpoint.scheme == "http" and endpoint.hostname in {"127.0.0.1", "localhost", "::1"}
+            and _endpoint_identity(base_url) == _endpoint_identity(os.environ.get("MEETINGBRO_LLM_BASE_URL", ""))
+        )
+        if ollama or configured_local:
+            base_url = _endpoint_identity(base_url)
+            open_request = _open_local_model
+        elif endpoint.scheme == "https":
+            open_request = open_public_https
+        else:
+            return {"ok": False, "error": "Use a public HTTPS model endpoint or a supported local model server."}
+        if not api_key and ollama:
+            api_key = "ollama"
+        if not api_key:
+            return {"ok": False, "error": "API key is required."}
+        model = model or "gpt-4o-mini"
     client = OpenAICompatibleClient(
-        OpenAICompatibleConfig(api_key=api_key, base_url=base_url, model=model, timeout_seconds=20.0)
+        OpenAICompatibleConfig(
+            api_key=api_key, base_url=base_url, model=model,
+            timeout_seconds=60.0 if lm_studio else 20.0, provider=req.provider,
+        ),
+        open_request=open_request,
     )
 
     loop = asyncio.get_running_loop()
@@ -650,12 +728,39 @@ async def test_llm(req: TestLlmRequest) -> dict:
     try:
         await loop.run_in_executor(
             None,
-            lambda: client.chat(system="You are a connectivity check.", user="Reply with OK.", max_tokens=256),
+            lambda: client.chat(
+                system="You are a connectivity check.", user="Reply with OK.",
+                max_tokens=1024 if lm_studio else 256, single_attempt=lm_studio,
+            ),
         )
-    except Exception as exc:  # noqa: BLE001 - surface the provider error to the UI
+    except (LLMResponseError, ModelEndpointError) as exc:
         return {"ok": False, "model": model, "error": str(exc)}
+    except Exception:
+        return {"ok": False, "model": model, "error": "Could not connect to the model with these settings."}
     latency_ms = int((datetime.now(timezone.utc) - start).total_seconds() * 1000)
     return {"ok": True, "model": model, "latency_ms": latency_ms}
+
+
+@app.post("/config/lm-studio-models")
+async def lm_studio_models(req: LlmEndpointRequest) -> dict:
+    base_url = req.base_url or ""
+    api_key = _connection_api_key(req, base_url, lm_studio=True)
+    if any(ord(char) < 32 or ord(char) > 126 for char in api_key):
+        return {"ok": False, "models": [], "error": "Check the LM Studio API token in Settings."}
+    try:
+        models = await asyncio.to_thread(list_lm_studio_models, base_url, api_key)
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403}:
+            error = "Check the LM Studio API token in Settings."
+        else:
+            error = f"LM Studio returned HTTP {exc.code}."
+    except OSError:
+        error = "Could not reach LM Studio. Start its local server and check the Base URL."
+    except ValueError as exc:
+        error = str(exc)
+    else:
+        return {"ok": True, "models": models}
+    return {"ok": False, "models": [], "error": error}
 
 
 @app.get("/config/ollama-models")
@@ -664,7 +769,7 @@ async def ollama_models() -> dict:
     import urllib.request
 
     def fetch() -> list[str]:
-        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as response:
+        with _open_local_model(urllib.request.Request("http://127.0.0.1:11434/api/tags"), timeout=3) as response:
             data = json.load(response)
         return [item["name"] for item in data.get("models", []) if isinstance(item, dict) and isinstance(item.get("name"), str)]
 
@@ -924,28 +1029,49 @@ async def export_meeting_endpoint(
     bilingual: bool = Query(False),
     target_language: Optional[LanguageCode] = Query(None),
     req: ExportMeetingRequest | None = None,
+    desktop_export: Annotated[str, Header(alias="X-MeetingBro-Export-Token")] = "",
 ) -> ExportMeetingResponse:
     storage: Storage = app.state.storage
     req_data = req.model_dump(exclude_none=True) if req is not None else {}
     requested_export_root = req_data.pop("export_root", None)
     requested_export_dir = req_data.pop("export_dir", None)
-    export_root = Path(requested_export_root or os.environ.get("MEETINGBRO_EXPORT_ROOT", str(DEFAULT_EXPORT_ROOT)))
     try:
-        return export_meeting(
+        root = Path(os.environ.get("MEETINGBRO_EXPORT_ROOT", str(DEFAULT_EXPORT_ROOT))).expanduser().resolve()
+        export_root = _path_under_export_root(root, requested_export_root) if requested_export_root else root
+        export_dir = None
+        if requested_export_dir:
+            if matches_token(desktop_export, os.environ.get("MEETINGBRO_EXPORT_TOKEN", "")):
+                export_dir = Path(requested_export_dir)
+                if not export_dir.is_absolute() or export_dir.name in {"", ".."}:
+                    raise ValueError("Choose an absolute export folder")
+                export_dir = export_dir.parent.resolve() / export_dir.name
+            else:
+                export_dir = _path_under_export_root(root, requested_export_dir)
+                if export_dir == root:
+                    raise ValueError("Choose an export folder inside the configured export root")
+        return await asyncio.to_thread(
+            export_meeting,
             storage,
             meeting_id=meeting_id,
             export_root=export_root,
-            export_dir=Path(requested_export_dir) if requested_export_dir else None,
+            export_dir=export_dir,
             client_metadata=req_data,
             bilingual=bilingual,
             target_language=target_language,
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="meeting not found")
-    except ValueError as exc:
+    except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except OSError as exc:
         raise HTTPException(status_code=400, detail=f"export failed: {exc}")
+
+
+def _path_under_export_root(root: Path, requested: str) -> Path:
+    candidate = (root / Path(requested).expanduser()).resolve()
+    if not candidate.is_relative_to(root):
+        raise ValueError("Export path is outside the configured export root")
+    return candidate
 
 
 def _normalize_mic_device(device: Optional[str]) -> "int | str | None":
@@ -1010,8 +1136,12 @@ def _build_audio_source(
             realtime=True,
         )
     if source.startswith("file:"):
+        if os.environ.get("MEETINGBRO_ALLOW_FILE_SOURCE") != "1":
+            raise ValueError("File audio sources are disabled")
         path = Path(source[len("file:") :]).expanduser().resolve()
-        if not path.exists():
+        if path.suffix.lower() != ".wav":
+            raise ValueError("File audio sources must be WAV files")
+        if not path.is_file():
             raise FileNotFoundError(path)
         return WavFileSource(
             path,
@@ -1269,7 +1399,6 @@ async def session_ws(
                 translator=LLMTranslator(),
                 storage=app.state.storage,
                 enqueue_final_summary=app.state.final_summary_worker.enqueue,
-                summary_kind=summary_kind,
                 inference_coordinator=app.state.inference_coordinator,
                 # The summary page owns periodic requests. Stopping capture
                 # queues one final report after all transcript audio is flushed.
@@ -1277,6 +1406,7 @@ async def session_ws(
                 final_summary_enabled=True,
                 forced_language=None if getattr(app.state, "asr_engine", "") == "qwen3-gguf" else forced_language,
                 summary_language=summary_lang,
+                summary_kind=summary_kind,
                 live_translation_language=None,
                 asr_accumulation_seconds=float(profile_settings["asr_accumulation_seconds"]),
                 formal_incremental_commit=_env_bool("MEETINGBRO_FORMAL_INCREMENTAL_COMMIT", getattr(app.state, "formal_asr_device", "cpu") == "metal"),
@@ -1593,12 +1723,17 @@ def run() -> None:
     # Host/port are read from the environment so the Electron supervisor (or a
     # manual launcher) can pick a free port without code changes. Defaults match
     # the historical hardcoded values.
+    _load_dotenv_if_present()
+    if not valid_token(os.environ.get("MEETINGBRO_BACKEND_TOKEN", "")):
+        logger.error("Set MEETINGBRO_BACKEND_TOKEN to a random URL-safe token (32–128 characters) before starting the backend.")
+        raise SystemExit(1)
     uvicorn.run(
         "meetingbro.main:app",
         host=os.environ.get("MEETINGBRO_HOST", "127.0.0.1"),
         port=_env_int("MEETINGBRO_PORT", 8765),
         reload=False,
         log_level="info",
+        access_log=False,
     )
 
 

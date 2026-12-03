@@ -7,7 +7,8 @@
 // so no backend persistence is needed — this file is the single source of truth
 // for GUI users. (Terminal users who run scripts/start.* keep using .env.)
 
-const { app } = require("electron");
+const { app, safeStorage } = require("electron");
+const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -36,38 +37,119 @@ function defaultSettings() {
 function withDefaults(raw) {
   const d = defaultSettings();
   if (!raw || typeof raw !== "object") return d;
-  const { whisperEngine, whisperSize, whisperDevice, previewBackend, ...current } = raw;
+  const llm = raw.llm ?? {};
   return {
-    ...d,
-    ...current,
-    speechModel: current.speechModel === "cantonese-hk-gguf" ? "cantonese-hk-gguf" : "qwen3",
-    qwenModelSize: ["0.6B", "1.7B"].includes(current.qwenModelSize) ? current.qwenModelSize : "0.6B",
-    llm: { ...d.llm, ...(raw.llm || {}) },
+    firstRunComplete: raw.firstRunComplete === true,
+    backendPort: Number.isInteger(raw.backendPort) && raw.backendPort >= 1 && raw.backendPort <= 65535
+      ? raw.backendPort : d.backendPort,
+    liveSummariesEnabled: raw.liveSummariesEnabled === true,
+    finalSummaryEnabled: raw.finalSummaryEnabled === true,
+    llmResourceMode: ["realtime", "balanced", "post_recording"].includes(raw.llmResourceMode)
+      ? raw.llmResourceMode : d.llmResourceMode,
+    speechModel: raw.speechModel === "cantonese-hk-gguf" ? "cantonese-hk-gguf" : d.speechModel,
+    qwenModelSize: ["0.6B", "1.7B"].includes(raw.qwenModelSize) ? raw.qwenModelSize : d.qwenModelSize,
+    llm: {
+      apiKey: typeof llm.apiKey === "string" ? llm.apiKey : "",
+      baseUrl: typeof llm.baseUrl === "string" ? llm.baseUrl : d.llm.baseUrl,
+      model: typeof llm.model === "string" ? llm.model : d.llm.model,
+      provider: llm.provider === "lmstudio" ? "lmstudio" : "",
+    },
   };
 }
 
-function readSettings() {
+function writeFile(data) {
+  fs.mkdirSync(app.getPath("userData"), { recursive: true });
+  const target = settingsPath();
+  const tmp = `${target}.${randomUUID()}.tmp`;
   try {
-    const text = fs.readFileSync(settingsPath(), "utf-8");
-    return withDefaults(JSON.parse(text));
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600, flag: "wx" });
+    fs.renameSync(tmp, target);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+function secureStorageAvailable() {
+  return safeStorage?.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== "basic_text";
+}
+
+function encryptKey(value) {
+  if (!secureStorageAvailable()) throw new Error("Secure storage is unavailable. Unlock your system keychain to save the API key.");
+  return safeStorage.encryptString(value).toString("base64");
+}
+
+function keyEndpoint(baseUrl) {
+  return baseUrl.trim().replace(/\/+$/, "");
+}
+
+function readFile() {
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(settingsPath(), "utf-8"));
   } catch (err) {
     if (err && err.code !== "ENOENT") {
       console.warn("[settings] failed to read settings, using defaults:", err.message);
     }
-    return defaultSettings();
+    return {};
   }
+  if (typeof raw?.llm?.apiKey === "string") {
+    try {
+      const { apiKey, ...llm } = raw.llm;
+      if (apiKey && !llm.encryptedApiKey) {
+        llm.encryptedApiKey = encryptKey(apiKey);
+        llm.apiKeyEndpoint = keyEndpoint(withDefaults(raw).llm.baseUrl);
+      }
+      const migrated = { ...raw, llm };
+      writeFile(migrated);
+      return migrated;
+    } catch {
+      console.warn("[settings] API key migration requires secure storage and a writable settings file");
+    }
+  }
+  return raw ?? {};
+}
+
+function settingsFromFile(raw) {
+  const settings = withDefaults(raw);
+  const endpoint = keyEndpoint(settings.llm.baseUrl);
+  const encrypted = (raw.llm?.apiKeyEndpoint ?? endpoint) === endpoint ? raw.llm?.encryptedApiKey : undefined;
+  if (typeof encrypted === "string" && encrypted) {
+    settings.llm.apiKey = "";
+    try {
+      if (secureStorageAvailable()) settings.llm.apiKey = safeStorage.decryptString(Buffer.from(encrypted, "base64"));
+    } catch {
+      console.warn("[settings] could not unlock the saved API key");
+    }
+  }
+  settings.llm.hasApiKey = Boolean(settings.llm.apiKey || encrypted);
+  return settings;
+}
+
+function readSettings() {
+  return settingsFromFile(readFile());
 }
 
 function writeSettings(partial) {
-  const next = withDefaults({ ...readSettings(), ...(partial || {}) });
-  if (partial && partial.llm) next.llm = { ...readSettings().llm, ...partial.llm };
-  const dir = app.getPath("userData");
-  fs.mkdirSync(dir, { recursive: true });
-  const target = settingsPath();
-  const tmp = `${target}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf-8");
-  fs.renameSync(tmp, target); // atomic replace
-  return next;
+  const raw = readFile();
+  const { llm: patch, ...other } = partial ?? {};
+  if (patch?.apiKey !== undefined && typeof patch.apiKey !== "string") throw new Error("Invalid API key");
+  const next = withDefaults({ ...raw, ...other, llm: { ...raw.llm, ...patch } });
+  const { apiKey, ...llm } = next.llm;
+  if (patch?.apiKey === undefined && raw.llm?.encryptedApiKey) {
+    llm.encryptedApiKey = raw.llm.encryptedApiKey;
+    llm.apiKeyEndpoint = raw.llm.apiKeyEndpoint ?? keyEndpoint(withDefaults(raw).llm.baseUrl);
+  } else if (apiKey) {
+    llm.encryptedApiKey = encryptKey(apiKey);
+    llm.apiKeyEndpoint = keyEndpoint(patch?.apiKey === undefined ? withDefaults(raw).llm.baseUrl : llm.baseUrl);
+  }
+  const data = { ...next, llm };
+  writeFile(data);
+  return settingsFromFile(data);
+}
+
+function rendererSettings(settings) {
+  const { apiKey, ...llm } = settings.llm;
+  return { ...settings, llm };
 }
 
 // Settings that only take effect at backend startup (changing them requires a
@@ -88,9 +170,7 @@ function startupSignature(settings) {
   });
 }
 
-// Map settings -> MEETINGBRO_* env vars passed to the spawned backend.
-// Empty values are omitted so they don't clobber a value the user set in .env
-// (relevant only for the terminal path; the GUI path always passes the JSON).
+// Keep desktop credentials scoped to the provider selected in desktop settings.
 function settingsToEnv(settings) {
   const s = withDefaults(settings);
   const env = {};
@@ -99,9 +179,12 @@ function settingsToEnv(settings) {
   env.MEETINGBRO_FINAL_SUMMARY_ENABLED = s.finalSummaryEnabled ? "true" : "false";
   env.MEETINGBRO_LLM_RESOURCE_MODE = ["realtime", "balanced", "post_recording"].includes(s.llmResourceMode) ? s.llmResourceMode : "balanced";
 
-  if (s.llm && s.llm.apiKey) env.MEETINGBRO_LLM_API_KEY = s.llm.apiKey;
-  if (s.llm && s.llm.baseUrl) env.MEETINGBRO_LLM_BASE_URL = s.llm.baseUrl;
-  if (s.llm && s.llm.model) env.MEETINGBRO_LLM_MODEL = s.llm.model;
+  const lmStudio = s.llm.provider === "lmstudio";
+  env.MEETINGBRO_LLM_PROVIDER = lmStudio ? "lmstudio" : "";
+  env.MEETINGBRO_LLM_API_KEY = s.llm.apiKey;
+  env.LONGCAT_API_KEY = "";
+  env.MEETINGBRO_LLM_BASE_URL = s.llm.baseUrl;
+  env.MEETINGBRO_LLM_MODEL = s.llm.model;
 
   env.MEETINGBRO_ASR_MODEL = s.speechModel;
   env.MEETINGBRO_QWEN3_MODEL_SIZE = s.qwenModelSize;
@@ -112,6 +195,7 @@ module.exports = {
   settingsPath,
   defaultSettings,
   readSettings,
+  rendererSettings,
   writeSettings,
   settingsToEnv,
   startupSignature,

@@ -33,28 +33,25 @@ def _display_time(iso: Optional[str]) -> str:
         return iso
 
 
-def _safe_export_dir(root: Path) -> Path:
+def _default_export_dir(root: Path) -> Path:
     now = datetime.now().astimezone()
     # Include milliseconds so repeated exports in the same second remain unique
     # without asking the user to rename the folder.
     stem = f"{now.strftime('%Y-%m-%d_%H-%M-%S')}-{now.microsecond // 1000:03d}_meetingbro"
-    candidate = root / stem
-    suffix = 2
-    while candidate.exists():
-        candidate = root / f"{stem}_{suffix}"
-        suffix += 1
-    return candidate
+    return root / stem
 
 
-def _safe_requested_export_dir(path: Path) -> Path:
+def _create_export_dir(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
     candidate = path
     suffix = 2
-    while candidate.exists():
-        if candidate.is_dir() and not any(candidate.iterdir()):
+    while True:
+        try:
+            candidate.mkdir()
             return candidate
-        candidate = path.with_name(f"{path.name}_{suffix}")
-        suffix += 1
-    return candidate
+        except FileExistsError:
+            candidate = path.with_name(f"{path.name}_{suffix}")
+            suffix += 1
 
 
 def _speaker_label(seg: TranscriptSegment) -> str:
@@ -250,7 +247,7 @@ def _write_clean_conversation(
         f"- Meeting ID: `{meeting['id']}`",
         f"- Started: {_display_time(meeting.get('started_at'))}",
         f"- Ended: {_display_time(meeting.get('ended_at'))}",
-        f"- Covered: {_format_seconds(snap.time_start)}â€“{_format_seconds(snap.time_end)}",
+        f"- Covered: {_format_seconds(snap.time_start)}–{_format_seconds(snap.time_end)}",
         f"- Language: `{snap.language}`",
         "",
         snap.content.strip(),
@@ -279,13 +276,7 @@ def export_meeting(
     reports = [report for report in storage.list_report_revisions(meeting_id)
                if report.document.generation_method == 'llm']
 
-    if export_dir is None:
-        export_root.mkdir(parents=True, exist_ok=True)
-        export_dir = _safe_export_dir(export_root)
-    else:
-        export_dir = _safe_requested_export_dir(export_dir)
-        export_dir.parent.mkdir(parents=True, exist_ok=True)
-    export_dir.mkdir(parents=True, exist_ok=True)
+    export_dir = _create_export_dir(export_dir if export_dir is not None else _default_export_dir(export_root))
 
     transcript_path = export_dir / "transcript.md"
     clean_conversation_path = export_dir / "clean_conversation.md"

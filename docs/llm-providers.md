@@ -159,7 +159,25 @@ MEETINGBRO_LLM_MODEL=llama3.2
 **Notes:**
 - Summary and translation quality with small local models (3B–8B) is noticeably lower than GPT-4o-mini class models.
 - Suitable for privacy-sensitive environments or offline use.
-- The `MEETINGBRO_LLM_API_KEY` value is not checked by Ollama but the variable must be set to a non-empty string.
+- For the standard local port, MeetingBro supplies Ollama's compatibility header when the API key is blank.
+
+### LM Studio (local)
+
+1. In LM Studio, download a chat model that supports structured output. Load it and start the local server from the **Developer** tab.
+2. In MeetingBro, open **Settings → Models** and choose **LM Studio**. The default Base URL is `http://127.0.0.1:1234/v1`. Update the port if you changed it in LM Studio.
+3. If you enabled API token authentication in LM Studio, enter the token in MeetingBro. Otherwise leave the field blank.
+4. Click **Refresh local LM Studio models**, select the model, and click **Test connection** followed by **Save & apply**. You can also enter the exact model ID manually.
+
+For a backend started from the terminal, use these settings in `app/backend/.env`:
+
+```env
+MEETINGBRO_LLM_PROVIDER=lmstudio
+MEETINGBRO_LLM_BASE_URL=http://127.0.0.1:1234/v1
+MEETINGBRO_LLM_MODEL=your-lm-studio-model-id
+MEETINGBRO_LLM_API_KEY=
+```
+
+The connection test sends a short prompt. To produce interactive HTML summaries, the model must also support structured JSON output and have enough context for the transcript and report instructions. If generation times out, you can increase `MEETINGBRO_LLM_TIMEOUT_SECONDS` in the backend's `.env`. [LM Studio server setup](https://lmstudio.ai/docs/developer/rest/quickstart) · [Structured output](https://lmstudio.ai/docs/developer/openai-compat/structured-output)
 
 ---
 
@@ -213,7 +231,7 @@ MEETINGBRO_LLM_MODEL=bedrock/anthropic.claude-3-haiku-20240307-v1:0
 |---|---|
 | Lowest cost | Groq free tier or OpenRouter free models (check current availability) |
 | Best quality | OpenAI `gpt-4o` or `gpt-4o-mini` |
-| Privacy / no data leaving machine | Ollama (local) |
+| Privacy / no data leaving machine | Ollama or LM Studio (local) |
 | EU data residency | Mistral AI |
 | Enterprise / existing AWS | AWS Bedrock via LiteLLM |
 | Flexible model switching | OpenRouter |

@@ -5,16 +5,22 @@ import type { ReportDocument, ReportRevision, TranscriptSegment } from "../types
 import { blockText, Evidence, ReportBlockView as Block } from "./reportComponents";
 import "../reportEditorial.css";
 import { ReportV2Frame } from "./ReportV2Frame";
+import { LessonExercises } from "./LessonExercises";
 import { ReportSectionContent } from "./reportLayout";
 
 interface Props {
   report: ReportRevision;
   transcript: TranscriptSegment[];
+  lesson?: boolean;
 }
 
 export function ReportView(props: Props) {
   return props.report.document.schema_version === "2.0"
-    ? <ReportV2Frame key={`${props.report.report_id}-${props.report.revision}`} report={props.report} />
+    ? <>
+        <ReportV2Frame key={`${props.report.report_id}-${props.report.revision}`} report={props.report} />
+        {props.lesson && <LessonExercises key={`${props.report.report_id}/${props.report.revision}`}
+          report={props.report} parts={props.report.document.parts} />}
+      </>
     : <LegacyReportView {...props} document={props.report.document} />;
 }
 

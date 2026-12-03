@@ -13,9 +13,11 @@ import {
   retryFinalSummaryJob,
   type MeetingListItem,
 } from "../system/backendApi";
-import type { ExportMeetingResponse, FinalSummaryJob, Note, ReportRevision, SummarySnapshot, TranscriptSegment } from "../types";
+import type { ExportMeetingResponse, FinalSummaryJob, Note, ReportRevision, SummaryKind, SummarySnapshot, TranscriptSegment } from "../types";
 import { ExportLocationActions } from "./ExportLocationActions";
 import { ReportView } from "./ReportView";
+import { SummaryKindSelect, summaryKindLabel } from "./SummaryKindSelect";
+import { isCompletedLessonReport } from "../types";
 
 interface HistoryModalProps {
   open: boolean;
@@ -73,6 +75,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
   useI18n();
   const [meetings, setMeetings] = useState<MeetingListItem[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const [legacyKind, setLegacyKind] = useState<SummaryKind | "">("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MeetingDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -104,6 +107,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
   const openDetail = useCallback((id: string) => {
     setSelectedId(id);
     selectedIdRef.current = id;
+    setLegacyKind("");
     setDetail(null);
     setActionNote(null);
     setExported(null);
@@ -143,12 +147,13 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
     } finally { setBusy(false); }
   }, []);
 
-  const onGenerateReport = useCallback(async (id: string) => {
+  const onGenerateReport = useCallback(async (id: string, summaryKind?: SummaryKind) => {
     setBusy(true);
     setExported(null);
     setActionNote(t("Generating report…"));
     try {
-      const report = await generateMeetingReport(id);
+      const report = await generateMeetingReport(id, summaryKind);
+      if (summaryKind) void loadList();
       if (selectedIdRef.current === id) {
         setDetail((current) => current ? { ...current, reports: [...current.reports, report] } : current);
         setActionNote(t("Report ready"));
@@ -156,7 +161,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
     } catch (err) {
       if (selectedIdRef.current === id) setActionNote(t("Report generation failed: {0}", (err as Error).message));
     } finally { setBusy(false); }
-  }, []);
+  }, [loadList]);
 
   const onExport = useCallback(async (id: string) => {
     setBusy(true);
@@ -200,6 +205,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
 
   if (!open) return null;
 
+  const selected = meetings?.find(meeting => meeting.id === selectedId);
   const overview = detail ? pickOverview(detail.summaries) : null;
   const latestReport = detail?.reports.reduce<ReportRevision | null>((latest, report) =>
     !latest || (latest.report_id === report.report_id ? report.revision > latest.revision : report.created_at > latest.created_at)
@@ -249,15 +255,20 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
               <>
                 <div className="history__detail-actions">
                   <button type="button" onClick={() => onExport(selectedId)} disabled={busy}>{t("Export")}</button>
-                  <button type="button" onClick={() => onGenerateReport(selectedId)} disabled={busy || detail.transcript.length === 0}>{t("Generate report")}</button>
+                  {selected?.summary_kind ? <span>{summaryKindLabel(selected.summary_kind)}</span>
+                    : <SummaryKindSelect value={legacyKind} onChange={setLegacyKind} />}
+                  <button type="button" onClick={() => onGenerateReport(selectedId, selected?.summary_kind ? undefined : legacyKind || undefined)}
+                    disabled={busy || detail.transcript.length === 0 || (!selected?.summary_kind && !legacyKind)}>{t("Generate report")}</button>
                   <button type="button" className="history__delete" onClick={() => onDelete(selectedId)} disabled={busy}>{t("Delete")}</button>
                 </div>
                 {detail.finalJob && <p role="status" className="history__note">
                   {t("Final summary: {0}", t(detail.finalJob.status))}
                   {detail.finalJob.error && ` · ${detail.finalJob.error}`}
-                  {detail.finalJob.status === "failed" && <button type="button" disabled={busy} onClick={() => onRetryFinal(selectedId)}>{t("Retry")}</button>}
+                  {detail.finalJob.status === "failed" && <button type="button" disabled={busy || (!selected?.summary_kind && !legacyKind)}
+                    onClick={() => selected?.summary_kind ? onRetryFinal(selectedId) : onGenerateReport(selectedId, legacyKind || undefined)}>{t("Retry")}</button>}
                 </p>}
-                {latestReport && <ReportView report={latestReport} transcript={detail.transcript} />}
+                {latestReport && <ReportView report={latestReport} transcript={detail.transcript}
+                  lesson={isCompletedLessonReport(latestReport, selected?.summary_kind, selected?.ended_at, detail.finalJob?.created_at)} />}
                 {overview && (
                   <section className="history__section">
                     <h3>{t("Summary")}</h3>

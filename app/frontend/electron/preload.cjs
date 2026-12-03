@@ -1,19 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
-// Resolve the backend base URLs synchronously at load so the existing
-// useSessionSocket code (which reads window.meetingbro.backendHttp/backendWs)
-// keeps working even when the user configured a non-default port.
-let bases = { httpBase: "http://127.0.0.1:8765", wsBase: "ws://127.0.0.1:8765" };
-try {
-  const resolved = ipcRenderer.sendSync("meetingbro:get-backend-bases");
-  if (resolved && resolved.httpBase && resolved.wsBase) bases = resolved;
-} catch {
-  /* fall back to defaults */
-}
-
 contextBridge.exposeInMainWorld("meetingbro", {
-  backendHttp: bases.httpBase,
-  backendWs: bases.wsBase,
+  getBackendAccess: () => ipcRenderer.sendSync("meetingbro:get-backend-access"),
   selectExportDirectory: (suggestedName) => ipcRenderer.invoke("meetingbro:select-export-directory", suggestedName),
   exportMeeting: (meetingId, input) => ipcRenderer.invoke("meetingbro:export-meeting", meetingId, input),
   revealExport: (id) => ipcRenderer.invoke("meetingbro:reveal-export", id),

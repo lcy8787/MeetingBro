@@ -4,6 +4,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const vm = require("node:vm");
+const { APP_ORIGIN, createSenderCheck } = require("./renderer-origin.cjs");
 
 async function harness(t, options = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "meetingbro-export-"));
@@ -41,13 +42,15 @@ async function harness(t, options = {}) {
       openPath: async target => { calls.push({ kind: "open", target }); return state.openError; },
     },
     clipboard: { writeText: text => calls.push({ kind: "copy", text }) },
-    getWindow: () => win, getBackendBase: () => state.backend || "http://127.0.0.1:8765",
-    isDev: options.isDev ?? true,
+    assertSender: createSenderCheck(() => win, options.isDev ?? true),
+    getBackendBase: () => state.backend || "http://127.0.0.1:8765",
+    getBackendHeaders: (selected) => ({ Authorization: "Bearer test", ...(selected && { "X-MeetingBro-Export-Token": "selected" }) }),
   });
   return Object.assign(state, {
     invoke: (name, ...args) => handlers.get(`meetingbro:${name}`)(event, ...args),
     export: async input => (await handlers.get("meetingbro:export-meeting")(event, "meeting-1", input)).result,
     clear: controls.clear,
+    select: controls.select,
   });
 }
 
@@ -72,6 +75,17 @@ test("a single file uses native showItemInFolder", async t => {
   assert.equal((await h.invoke("reveal-export", result.locationId)).ok, true);
   assert.equal(h.calls.find(c => c.kind === "reveal").target, path.join(h.folder, h.data.files[0]));
   assert.equal(h.calls.some(c => c.kind === "open"), false);
+});
+
+test("only the current native selection receives export authorization", async t => {
+  const h = await harness(t);
+  h.select(h.folder);
+  await h.export({ export_dir: `${h.folder}-different` });
+  await h.export({ export_dir: h.folder });
+  h.clear();
+  await h.export({ export_dir: h.folder });
+  const requests = h.calls.filter(call => call.kind === "fetch");
+  assert.deepEqual(requests.map(call => call.request.headers["X-MeetingBro-Export-Token"]), [undefined, "selected", undefined]);
 });
 
 test("raw paths, forged IDs, objects and capabilities from a previous window are rejected", async t => {
@@ -106,8 +120,7 @@ test("iframe, foreign window, navigated page and lookalike origins cannot call p
 
 test("production permits only the packaged index document", async t => {
   const h = await harness(t, { isDev: false });
-  const { pathToFileURL } = require("node:url");
-  h.frame.url = pathToFileURL(path.join(__dirname, "..", "dist", "index.html")).href + "#summary";
+  h.frame.url = APP_ORIGIN + "/#summary";
   assert.ok((await h.export()).locationId);
   h.frame.url = "file:///tmp/index.html";
   await assert.rejects(h.export(), /Untrusted/);

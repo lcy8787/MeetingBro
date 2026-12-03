@@ -1,43 +1,7 @@
 # Start MeetingBro
 
-**Start the backend first, then the frontend.**
-
-## Backend
-
-```bash
-conda activate MeetingBro
-cd app/backend
-meetingbro-backend
-```
-
-## Frontend (new terminal)
-
-```bash
-cd app/frontend
-npm run dev
-```
-
-The Electron window will open automatically.
-
----
+Run `npm run dev` in `app/frontend`. The Electron window opens and starts its authenticated backend. See [Running MeetingBro](README.md#running-meetingbro) for manual startup.
 
 # 啟動 MeetingBro
 
-**先開後端，再開前端。**
-
-## 後端
-
-```bash
-conda activate MeetingBro
-cd app/backend
-meetingbro-backend
-```
-
-## 前端（新終端機）
-
-```bash
-cd app/frontend
-npm run dev
-```
-
-Electron 視窗會自動彈出。
+在 `app/frontend` 執行 `npm run dev`。Electron 會開啟視窗並啟動有驗證的後端。手動啟動方式請參閱[繁體中文說明](README.zh-tw.md)。

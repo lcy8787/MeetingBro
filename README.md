@@ -35,7 +35,7 @@ Platform support: Windows, macOS, and Linux.
 | **Fast live captions** | Optional streaming preview shows captions in ~1.5 s instead of waiting for the full segment — no extra model needed |
 | **System audio capture** | Capture any meeting platform's audio (Windows native; macOS/Linux with loopback setup) |
 | **Microphone capture** | Works on Windows, macOS, and Linux (in-person meetings) |
-| **Local or cloud LLM** | Use OpenAI, Groq, Ollama, or any OpenAI-compatible API for summaries |
+| **Local or cloud LLM** | Use OpenAI, Groq, Ollama, LM Studio, or any OpenAI-compatible API for summaries |
 
 > **No API key is required to use transcription.** Without a configured summary model, only transcripts are shown and exported.
 
@@ -90,7 +90,7 @@ These scripts will:
 - Install backend dependencies (`pip install -e .`).
 - Copy `.env.example` to `app/backend/.env` if one does not exist.
 - Install frontend dependencies (`npm install`).
-- Start the backend (default port 8765; override with `BACKEND_PORT`).
+- Start the managed backend (default port 8765).
 - Start the frontend dev server (`npm run dev`).
 
 Press `Ctrl+C` in the terminal to stop both services together.
@@ -115,18 +115,18 @@ For a custom local model directory, set `MEETINGBRO_QWEN3_MLX_MODEL` on Apple
 Silicon or `MEETINGBRO_QWEN3_MODEL` elsewhere. This explicit path overrides the
 size-based default directory. Install complete files before starting the app.
 
-> **Port note:** MeetingBro backend listens on **8765** by default. The scripts let you override this with the `BACKEND_PORT` environment variable, but the frontend code also defaults to 8765. Unless you intentionally change the frontend configuration, leave `BACKEND_PORT` unchanged.
+> **Port note:** The desktop app defaults to port **8765** and uses the port in its user settings.
 
 ### Configure inside the app (no terminal, no .env editing)
 
 The desktop app is designed so a non-technical user can set everything up from the UI:
 
-- **Automatic backend** — the Electron app starts (and stops) the Python backend for you. While it warms up — including local speech-model loading — you see a "Starting / Preparing the speech model" screen instead of a blank window. If the backend can't start, the screen shows the error with **Retry** and **View log**. (If a backend is already running, the app attaches to it instead of launching a second one.)
+- **Automatic backend** — the Electron app starts (and stops) the Python backend for you. While it warms up — including local speech-model loading — you see a "Starting / Preparing the speech model" screen instead of a blank window. If the backend can't start, the screen shows the error with **Retry** and **View log**. (Attaching to a manually started backend requires the same `MEETINGBRO_BACKEND_TOKEN` in both processes.)
 - **In-app Settings (⚙ in the header)** — set your **LLM API key / base URL / model** (with a **Test connection** button), the **Qwen3-ASR model size (0.6B / 1.7B)**. Settings are saved per-user and applied by restarting the backend automatically (only when no session is recording). No `.env` editing required.
 - **Audio device picker and level meter** — choose the microphone or system-output device and check its live input level before recording. The main recording page also shows the input level.
 - **Clear feedback** — if summary generation fails (e.g. a rejected API key), no substitute report is published and the UI links to Settings.
 
-> The in-app backend launcher uses `app/backend/.venv`, which **must be a Python 3.12+ environment** (run `scripts/install.ps1` / `install.sh` with Python 3.12 to create it). If your `.venv` was created with an older Python, recreate it, or simply start the backend yourself (e.g. in your own env) and the app will attach to it.
+> The in-app backend launcher uses `app/backend/.venv`, which **must be a Python 3.12+ environment** (run `scripts/install.ps1` / `install.sh` with Python 3.12 to create it). If your `.venv` was created with an older Python, recreate it or use the authenticated manual startup below.
 
 ### Linux setup
 
@@ -250,6 +250,8 @@ MEETINGBRO_LLM_MODEL=qwen2.5:3b
 
 Then run `ollama pull qwen2.5:3b` (or `qwen2.5:7b`). In **Settings → Models**, choose Ollama, refresh the local model list, select the model, and use **Test connection**. See [docs/llm-providers.md](docs/llm-providers.md) for more local and cloud options. The optional Cantonese GGUF model is documented in [README.zh-tw.md](README.zh-tw.md#香港粵語-gguf-模型).
 
+To use **LM Studio**, start its local server from the **Developer** tab. In MeetingBro, choose **Settings → Models → LM Studio**, refresh the model list, select a model, test the connection, and save. [LM Studio setup](docs/llm-providers.md#lm-studio-local)
+
 ### Step 1 — Clone the repository
 
 ```bash
@@ -346,7 +348,7 @@ MEETINGBRO_LLM_BASE_URL=https://api.openai.com/v1
 MEETINGBRO_LLM_MODEL=gpt-4o-mini
 ```
 
-Supported providers include **OpenAI, Groq, Mistral AI, OpenRouter, Together AI**, and **Ollama** (fully local — no key, no data sent outside your machine).
+Supported providers include **OpenAI, Groq, Mistral AI, OpenRouter, Together AI**, and the local providers **Ollama** and **LM Studio**.
 
 → **See [docs/llm-providers.md](docs/llm-providers.md) for full setup instructions for each provider.**
 
@@ -356,33 +358,17 @@ Supported providers include **OpenAI, Groq, Mistral AI, OpenRouter, Together AI*
 
 ## Running MeetingBro
 
-Always start the backend first, then the frontend.
+Run `npm run dev` in `app/frontend` to open Electron and start its managed backend. The desktop app creates a new access token each time it launches a backend.
 
-### Backend
+For a manual backend, generate a session token in your shell and export it before you start Python:
 
 ```bash
-conda activate MeetingBro
+export MEETINGBRO_BACKEND_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 cd app/backend
 meetingbro-backend
 ```
 
-You should see output like:
-
-```
-INFO:     Started server process
-INFO:     Uvicorn running on http://127.0.0.1:8000
-```
-
-### Frontend
-
-In a new terminal:
-
-```bash
-cd app/frontend
-npm run dev
-```
-
-The Electron window opens automatically. If it does not, open your browser and go to `http://localhost:5173`.
+To attach Electron, set the same token in the shell that runs `npm run dev`. For direct HTTP calls, pass `Authorization: Bearer <token>`. For a standalone development browser at the default port, run `npm run dev:vite` and open `http://localhost:5173/#backend-token=<token>` in a private tab. The app removes the token from the address bar and keeps it for that tab. Browser exports stay under `MEETINGBRO_EXPORT_ROOT`; use the desktop folder picker to export to a different directory.
 
 ---
 

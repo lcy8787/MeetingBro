@@ -1,31 +1,13 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
-const { pathToFileURL } = require("node:url");
 
 // Paths are accepted only from the fixed backend export endpoint, never from a
 // renderer's reveal/copy request. Capabilities belong to one window lifetime.
-function registerExportIpc({ ipcMain, shell, clipboard, getWindow, getBackendBase, isDev }) {
+function registerExportIpc({ ipcMain, shell, clipboard, assertSender, getBackendBase, getBackendHeaders }) {
   const exports = new Map();
   let generation = 0;
-  const indexUrl = pathToFileURL(path.join(__dirname, "..", "dist", "index.html")).href;
-
-  function assertSender(event) {
-    const win = getWindow();
-    if (!win || win.isDestroyed() || event.sender !== win.webContents ||
-        !event.senderFrame || event.senderFrame !== win.webContents.mainFrame) {
-      throw new Error("Untrusted export IPC sender");
-    }
-    let url;
-    try { url = new URL(event.senderFrame.url); }
-    catch { throw new Error("Untrusted export IPC origin"); }
-    url.search = "";
-    url.hash = "";
-    const trusted = isDev
-      ? url.origin === "http://localhost:5173" && url.pathname === "/"
-      : url.href === indexUrl;
-    if (!trusted) throw new Error("Untrusted export IPC origin");
-  }
+  let selectedFolder = null;
 
   async function snapshot(target, directory) {
     const stat = await fs.lstat(target);
@@ -92,7 +74,10 @@ function registerExportIpc({ ipcMain, shell, clipboard, getWindow, getBackendBas
     if (input.bilingual) url.searchParams.set("bilingual", "true");
     if (input.target_language) url.searchParams.set("target_language", input.target_language);
     const response = await fetch(url, {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: {
+        "Content-Type": "application/json",
+        ...getBackendHeaders(selectedFolder !== null && input.export_dir === selectedFolder),
+      },
       body: JSON.stringify(input), redirect: "error",
     });
     if (!response.ok) return { status: response.status, result: null };
@@ -129,7 +114,10 @@ function registerExportIpc({ ipcMain, shell, clipboard, getWindow, getBackendBas
     } catch { return { ok: false }; }
   });
 
-  return { clear: () => { generation += 1; exports.clear(); } };
+  return {
+    select: (folder) => { selectedFolder = folder; },
+    clear: () => { generation += 1; exports.clear(); selectedFolder = null; },
+  };
 }
 
 module.exports = { registerExportIpc };

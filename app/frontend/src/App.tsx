@@ -1,7 +1,7 @@
 import { t, useI18n } from "./i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import type { ExportMeetingResponse, LanguageCode, TranscriptSegment } from "./types";
+import type { ExportMeetingResponse, LanguageCode, SummaryKind, TranscriptSegment } from "./types";
 import { useSessionSocket } from "./session/useSessionSocket";
 import type { ExportMeetingInput } from "./session/useSessionSocket";
 import { useBackendStatus } from "./system/useBackendStatus";
@@ -222,6 +222,7 @@ export default function App() {
   const [runtimeProfile, setRuntimeProfile] = useState("balanced");
   const [vocabulary, setVocabulary] = useState("");
   const [sessionEnabled, setSessionEnabled] = useState(false);
+  const [sessionSummaryKind, setSessionSummaryKind] = useState<SummaryKind>();
   const [lastExport, setLastExport] = useState<ExportMeetingResponse | null>(null);
   const [exportRoot, setExportRoot] = useState<string>("");
   const [exporting, setExporting] = useState(false);
@@ -229,7 +230,7 @@ export default function App() {
   const [actionFeedback, setActionFeedback] = useState<NoticeFeedback | null>(null);
   const [bookmarkFeedback, setBookmarkFeedback] = useState<NoticeFeedback | null>(null);
   const [bilingualExport, setBilingualExport] = useState(false);
-  const [restartPromptOpen, setRestartPromptOpen] = useState(false);
+  const [pendingSession, setPendingSession] = useState<{ summaryKind: SummaryKind; source: string } | null>(null);
   const [diagnosticsMode, setDiagnosticsMode] = useState<"simple" | "advanced">(
     () => (window.localStorage.getItem("meetingbro.diagnosticsMode") === "advanced" ? "advanced" : "simple"),
   );
@@ -247,7 +248,7 @@ export default function App() {
     catch { setAudioDeviceError(true); }
   }, []);
   const { connected, state, meetingId, sessionStartedAt, elapsedSeconds, sessionStats, audioLevel, segments, previewSegment, previewSegments, isExperimentalPreview, previewDisplayText, previewIsStreaming, departingPreviewSegments, latestByType, liveReport, finalJob, notes, lastError, lastErrorCode, saveBookmark, applyVocabulary, exportMeeting, pauseSession, resumeSession, stopSession } =
-    useSessionSocket({ enabled: sessionEnabled, source, speechLanguage, summaryLanguage, subtitleLanguage, runtimeProfile, audioDevice, loopbackDevice });
+    useSessionSocket({ enabled: sessionEnabled, source, speechLanguage, summaryLanguage, summaryKind: sessionSummaryKind, subtitleLanguage, runtimeProfile, audioDevice, loopbackDevice });
 
   const backend = useBackendStatus();
 
@@ -860,35 +861,32 @@ export default function App() {
     setActionFeedback({ text: t("Terms saved"), type: "success" });
   };
 
-  const handleStartSession = () => {
-    if (hasRetainedMeetingData) {
-      setRestartPromptOpen(true);
-      return;
-    }
-    setLastExport(null);
+  const startSession = (next: NonNullable<typeof pendingSession>) => {
+    setSource(next.source);
+    setSessionSummaryKind(next.summaryKind);
+    setPendingSession(null);
     setSessionEnabled(true);
   };
 
-  const handleTrySample = () => {
-    // One-click demo: replay the bundled clip so a first-time user / tester sees
-    // the full pipeline without configuring any audio device.
-    setSource("sample");
+  const requestStartSession = (summaryKind: SummaryKind, nextSource: string) => {
+    const next = { summaryKind, source: nextSource };
     if (hasRetainedMeetingData) {
-      setRestartPromptOpen(true);
+      setPendingSession(next);
       return;
     }
     setLastExport(null);
-    setSessionEnabled(true);
+    startSession(next);
   };
 
   const handleRestartWithoutSave = () => {
-    setRestartPromptOpen(false);
+    if (!pendingSession) return;
     setLastExport(null);
     setActionFeedback(null);
-    setSessionEnabled(true);
+    startSession(pendingSession);
   };
 
   const handleSaveAndRestart = async () => {
+    if (!pendingSession) return;
     setExportIntent("restart");
     setActionFeedback({ text: t("Exporting…"), type: "info" });
     setExporting(true);
@@ -900,8 +898,7 @@ export default function App() {
       }
       setLastExport(result);
       setActionFeedback({ text: t("Saved to {0}. Starting a new meeting…", result.export_dir), type: "success", exported: result });
-      setRestartPromptOpen(false);
-      setSessionEnabled(true);
+      startSession(pendingSession);
     } catch (error) {
       setActionFeedback({ text: t("Export failed: {0}", (error as Error).message), type: "error" });
     } finally {
@@ -1040,7 +1037,7 @@ export default function App() {
       {lastExport && <p className="settings-hint">{t("Latest export:")} {lastExport.export_dir}</p>}
     </section>
     <section className="settings-section">
-      <button type="button" onClick={() => { setSettingsOpen(false); handleTrySample(); }} disabled={!backend.isReady || sessionEnabled}>{t("▶ Try sample")}</button>
+      <button type="button" onClick={() => { setSettingsOpen(false); requestStartSession("meeting", "sample"); }} disabled={!backend.isReady || sessionEnabled}>{t("▶ Try sample")}</button>
     </section>
   </div>;
   const diagnostics = <div className="recorder-diagnostics">
@@ -1473,12 +1470,12 @@ export default function App() {
     <RecorderView ready={backend.isReady} active={sessionEnabled} state={state} meetingId={meetingId} elapsed={elapsedSeconds} audioLevel={audioLevel}
       segments={segments} summary={latestByType.final_summary ?? cumulative ?? rolling} report={liveReport} finalJob={finalJob}
       error={lastError} errorCode={lastErrorCode} feedback={actionFeedback ?? bookmarkFeedback}
-      summaryLanguage={summaryLanguage} summaryOnly={summaryOnlyMode} liveTranscript={liveTranscript}
+      summaryLanguage={summaryLanguage} sessionSummaryKind={sessionSummaryKind} summaryOnly={summaryOnlyMode} liveTranscript={liveTranscript}
       liveExtras={null}
-      onStart={handleStartSession} onPause={pauseSession} onResume={resumeSession}
+      onStart={(summaryKind) => requestStartSession(summaryKind, source)} onPause={pauseSession} onResume={resumeSession}
       onStop={() => { stopSession(); setSessionEnabled(false); }}
       onExport={handleExportMeeting} onSettings={() => openSettings()} onModelSettings={() => openSettings("models")} onDiagnostics={() => openSettings("diagnostics")} />
-      {restartPromptOpen && (
+      {pendingSession && (
         <div className="confirm-overlay" role="dialog" aria-modal="true" aria-labelledby="restart-dialog-title">
           <div className="confirm-dialog">
             <h3 id="restart-dialog-title">{t("Start a new meeting?")}</h3>
@@ -1487,7 +1484,7 @@ export default function App() {
             <p className="muted">
               {t("Save this meeting first if you want to keep an export copy before opening a new session.")}</p>
             <div className="confirm-actions">
-              <button type="button" className="secondary-action-btn" onClick={() => setRestartPromptOpen(false)} disabled={exporting}>
+              <button type="button" className="secondary-action-btn" onClick={() => setPendingSession(null)} disabled={exporting}>
                 {t("Cancel")}</button>
               <button type="button" className="danger-action-btn" onClick={handleRestartWithoutSave} disabled={exporting}>
                 {t("Start Without Saving")}</button>

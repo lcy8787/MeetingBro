@@ -59,6 +59,15 @@
   background: #164f4322; color: #fff; font-size: 22px; line-height: 1;
 }
 .mb-brand h1 { margin: 7px 0 14px; font-size: 24px; line-height: 1.1; letter-spacing: -.045em; font-weight: 780; }
+.mb-summary-kind { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; }
+.mb-summary-kind select {
+  min-width: 0; min-height: 30px; padding: 3px 6px; border: 1px solid var(--line);
+  border-radius: 7px; background: var(--sheet); color: var(--ink); font: inherit;
+}
+.mb-brand .mb-summary-kind {
+  display: grid; gap: 4px; color: #064437; margin-bottom: 8px;
+}
+.mb-empty .mb-summary-kind { margin-bottom: 12px; }
 .mb-start, .mb-text-import, .mb-transport button {
   width: 100%; border: 0; background: #fff; color: #07875e; font-size: 13px; font-weight: 680;
   border-radius: 9px; min-height: 34px; display: flex; gap: 8px; align-items: center; justify-content: center;

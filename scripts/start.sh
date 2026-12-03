@@ -4,8 +4,6 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-BACKEND_PORT="${BACKEND_PORT:-8765}"
-
 if [ ! -d "${REPO_ROOT}/app/backend/.venv" ]; then
     echo "Error: backend virtual environment not found."
     echo "Please run ./scripts/install.sh first."
@@ -48,17 +46,13 @@ cleanup() {
     if [ -n "${FRONTEND_PID:-}" ]; then
         kill_tree "$FRONTEND_PID"
     fi
-
-    if [ -n "${BACKEND_PID:-}" ]; then
-        kill_tree "$BACKEND_PID"
-    fi
 }
 
 trap 'cleanup; exit 0' INT TERM
 
 # Electron owns the backend lifecycle so Settings can really restart it.
 # It validates the venv, starts Python, waits for local models, and shuts down
-# its child on quit. An externally started backend can still be attached.
+# its child on quit.
 echo "==> Starting MeetingBro desktop and its managed backend..."
 cd "${REPO_ROOT}/app/frontend"
 npm run dev &

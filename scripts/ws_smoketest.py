@@ -1,11 +1,17 @@
 import asyncio
 import json
+import os
 
 import websockets
 
 
 async def run() -> None:
-    async with websockets.connect("ws://127.0.0.1:8765/ws/session") as ws:
+    token = os.environ["MEETINGBRO_BACKEND_TOKEN"]
+    port = int(os.environ.get("MEETINGBRO_PORT", "8765"))
+    async with websockets.connect(
+        f"ws://127.0.0.1:{port}/ws/session",
+        origin="http://localhost:5173", subprotocols=["meetingbro.v1", f"meetingbro.auth.{token}"],
+    ) as ws:
         events: list[dict] = []
         try:
             for _ in range(25):

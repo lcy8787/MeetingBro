@@ -35,7 +35,7 @@ MeetingBro 能擷取會議音訊，即時將語音轉成文字、翻譯不同語
 | **快速即時字幕** | 可啟用串流預覽，約 1.5 秒即可顯示字幕，無須等待完整片段或額外安裝模型 |
 | **系統音訊擷取** | 擷取各種會議平台的音訊；Windows 原生支援，macOS／Linux 需設定音訊回送 |
 | **麥克風擷取** | 支援 Windows、macOS 與 Linux，適用於實體會議 |
-| **本機或雲端語言模型** | 使用 OpenAI、Groq、Ollama 或其他相容 OpenAI API 的服務產生摘要 |
+| **本機或雲端語言模型** | 使用 OpenAI、Groq、Ollama、LM Studio 或其他相容 OpenAI API 的服務產生摘要 |
 
 > **轉錄功能不需要 API 金鑰。** 未設定摘要模型時，仍可顯示與匯出逐字稿，但不會產生 AI 摘要或 HTML 報告。
 
@@ -122,7 +122,7 @@ chmod +x scripts/install.sh scripts/start.sh
 
 桌面應用程式提供圖形介面，日常設定不需要編輯 `.env`：
 
-- **自動管理後端**：Electron 會啟動 Python 後端，並在退出時關閉它。啟動及載入語音模型期間，會顯示「啟動中／準備語音模型中」畫面；若失敗，則顯示錯誤並提供 **Retry**（重試）與 **View log**（檢視紀錄）。若已有後端執行中，應用程式會直接連線。
+- **自動管理後端**：Electron 會啟動 Python 後端，並在退出時關閉它。啟動及載入語音模型期間，會顯示「啟動中／準備語音模型中」畫面；若失敗，則顯示錯誤並提供 **Retry**（重試）與 **View log**（檢視紀錄）。如需連接手動啟動的後端，兩個行程須使用相同的 `MEETINGBRO_BACKEND_TOKEN`。
 - **應用程式設定（頂端 ⚙）**：設定 **LLM API 金鑰、Base URL、模型**，並使用 **Test connection**（測試連線）確認連線；也可選擇 **Qwen3-ASR 模型大小（0.6B／1.7B）**。設定會依使用者儲存，並在沒有錄音進行時自動重新啟動後端套用。
 - **音訊裝置選擇與音量表**：錄音前可選擇麥克風或系統輸出裝置，並確認即時輸入音量。主錄音畫面也會顯示輸入音量。
 - **錯誤提示**：摘要產生失敗時，例如 API 金鑰遭拒，介面會提供設定入口，且不會發布替代報告。
@@ -241,6 +241,8 @@ MEETINGBRO_LLM_MODEL=qwen2.5:3b
 
 然後執行 `ollama pull qwen2.5:3b`（或 `qwen2.5:7b`）。在 **Settings → Models** 選擇 Ollama、重新整理本機模型列表、選擇模型，再按 **Test connection**。其他本機與雲端選項請參閱 [LLM 服務商指南](docs/llm-providers.md)。可選的香港粵語 GGUF 模型請參閱[香港粵語 GGUF 模型](#香港粵語-gguf-模型)。
 
+使用 **LM Studio** 時，先在其 **Developer** 分頁啟動本機伺服器。在 MeetingBro 開啟 **設定 → 模型**，選擇 **LM Studio**，重新整理清單並選擇模型，再測試連線及儲存。若在 LM Studio 啟用了驗證，請一併填寫 API 權杖。[LM Studio 設定指南](docs/llm-providers.md#lm-studio-local)
+
 ### 步驟 1：複製專案
 
 ```bash
@@ -357,7 +359,7 @@ MEETINGBRO_LLM_BASE_URL=https://api.openai.com/v1
 MEETINGBRO_LLM_MODEL=gpt-4o-mini
 ```
 
-支援的服務商包括 **OpenAI、Groq、Mistral AI、OpenRouter、Together AI**，以及完全在本機執行的 **Ollama**。
+支援的服務商包括 **OpenAI、Groq、Mistral AI、OpenRouter、Together AI**，以及在本機執行的 **Ollama** 和 **LM Studio**。
 
 各服務商的完整設定方式，請參閱 [LLM 服務商指南](docs/llm-providers.md)。
 
@@ -367,35 +369,17 @@ MEETINGBRO_LLM_MODEL=gpt-4o-mini
 
 ## 啟動 MeetingBro
 
-使用快速開始的腳本時，桌面應用程式會自動管理後端。若要手動啟動，請先啟動後端，再啟動前端。
+在 `app/frontend` 執行 `npm run dev` 即可開啟 Electron，並由它啟動後端。每次由桌面應用程式啟動後端時，都會產生新的存取權杖。
 
-### 後端
-
-從專案根目錄執行：
+如需手動啟動後端，先在終端機產生並匯出權杖：
 
 ```bash
-conda activate MeetingBro
+export MEETINGBRO_BACKEND_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 cd app/backend
 meetingbro-backend
 ```
 
-正常啟動後，應看到類似以下的輸出：
-
-```text
-INFO:     Started server process
-INFO:     Uvicorn running on http://127.0.0.1:8765
-```
-
-### 前端
-
-開啟新的終端機，進入專案根目錄後執行：
-
-```bash
-cd app/frontend
-npm run dev
-```
-
-Electron 視窗會自動開啟。也可透過瀏覽器存取 `http://localhost:5173`。
+如需讓 Electron 連接手動啟動的後端，執行 `npm run dev` 的終端機須設定相同的權杖。直接呼叫 HTTP API 時，請傳送 `Authorization: Bearer <token>`。若以預設連接埠在一般瀏覽器開發，執行 `npm run dev:vite`，並在私密分頁開啟 `http://localhost:5173/#backend-token=<token>`。權杖會從網址列移除並留在該分頁。瀏覽器只能匯出至 `MEETINGBRO_EXPORT_ROOT` 範圍內。如需選擇其他位置，請用桌面版的資料夾選擇器。
 
 ---
 
