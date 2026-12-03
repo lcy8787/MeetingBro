@@ -41,7 +41,7 @@ def evidence(block, sources):
             text = ref.quote or segment.text
         else:
             stamp = f'{int(segment.start_time // 60):02d}:{int(segment.start_time % 60):02d}'
-            label = f'{e(stamp)} · {e(segment.speaker_id or "")}'
+            label = f'{e(stamp)} · {e(segment.speaker_id)}' if segment.speaker_id else e(stamp)
             text = segment.text
         rows.append(f'<blockquote><small>{label}</small>{p(text)}</blockquote>')
     title = 'Text source / 文字檔來源' if imported else 'Transcript sources / 逐字稿來源'
@@ -51,6 +51,143 @@ def evidence(block, sources):
 def tree(node):
     children = getattr(node, 'children', [])
     return f'<li><div><strong>{e(node.label)}</strong>{p(getattr(node, "note", ""))}</div>' + ('<ul>' + ''.join(tree(child) for child in children) + '</ul>' if children else '') + '</li>'
+
+
+LESSON_LABELS = {
+    'zh': ('例句', '分析層次', '解題步驟', '提示', '斜率'),
+    'en': ('Examples', 'Layers', 'Solution steps', 'Hint', 'Slope'),
+    'de': ('Beispiele', 'Ebenen', 'Lösungsschritte', 'Hinweis', 'Steigung'),
+}
+
+
+def lesson_tabs(uid, label, entries):
+    if len(entries) == 1:
+        return ''
+    buttons = ''.join(
+        f'<button type="button" role="tab" id="{uid}-tab-{i}" aria-controls="{uid}-panel-{i}"'
+        f' aria-selected="{str(i == 0).lower()}" tabindex="{0 if i == 0 else -1}">{e(value)}</button>'
+        for i, value in enumerate(entries)
+    )
+    return f'<div class="lesson-controls" data-lesson-tabs role="tablist" aria-label="{e(label)}" hidden>{buttons}</div>'
+
+
+def layered_html(block, uid, language):
+    examples_label, layers_label, *_ = LESSON_LABELS[language]
+    tabs = lesson_tabs(uid, examples_label, [example.label for example in block.examples])
+    controls = ''
+    if len(block.layers) > 1:
+        buttons = ''.join(
+            f'<button type="button" data-layer-choice="{layer.id}"'
+            f' aria-pressed="{str(i == 0).lower()}">{e(layer.label)}</button>'
+            for i, layer in enumerate(block.layers)
+        )
+        controls = f'<div class="lesson-controls" data-layer-controls role="group" aria-label="{e(layers_label)}" hidden>{buttons}</div>'
+    panels = []
+    for i, example in enumerate(block.examples):
+        words = []
+        for word in example.words:
+            first = block.first_layer_index(word)
+            words.append(f'<span data-word-layer="{"" if first is None else first}">{e(word.text)}</span>')
+        annotations = {note.layer: note.text for note in example.annotations}
+        notes = []
+        for layer_index, layer in enumerate(block.layers):
+            selected_words = block.revealed_words(example, layer_index)
+            note = p(annotations.get(layer.id))
+            notes.append(
+                f'<div class="lesson-layer-note" data-layer-note="{layer_index}">'
+                f'<p><strong>{e(layer.label)}</strong> · {e(selected_words)}</p>{note}</div>'
+            )
+        panels.append(
+            f'<div class="lesson-panel" id="{uid}-panel-{i}">'
+            f'<h4>{e(example.label)}</h4><p class="lesson-sentence">{"".join(words)}</p>{"".join(notes)}</div>'
+        )
+    return (
+        f'<div data-lesson data-layered-example>'
+        f'{tabs}{controls}{"".join(panels)}</div>'
+    )
+
+
+def plot_html(plot, step, uid, language):
+    # Reserve margins for the axis labels, then map model-space to SVG coordinates.
+    left, top, width, height = 75, 12, 528, 210
+    right, bottom = left + width, top + height
+    x_span, y_span = plot.x_max - plot.x_min, plot.y_max - plot.y_min
+
+    def px(x):
+        return left + width * (x - plot.x_min) / x_span
+
+    def py(y):
+        return bottom - height * (y - plot.y_min) / y_span
+
+    samples = [plot.x_min + x_span * i / 256 for i in range(257)]
+    if step.marker:
+        samples.append(step.marker.x)
+        samples.sort()
+    # Clipping is done in SVG. Bound intermediate coordinates so huge offscreen
+    # polynomial values don't exceed the rendering engine's coordinate range.
+    path = ' '.join(f'{px(x):.3f},{max(-1e6, min(1e6, py(plot.value(x)))):.3f}' for x in samples)
+    axes = []
+    if plot.x_min <= 0 <= plot.x_max:
+        x = px(0)
+        axes.append(f'<line x1="{x:g}" x2="{x:g}" y1="{top}" y2="{bottom}"/>')
+    if plot.y_min <= 0 <= plot.y_max:
+        y = py(0)
+        axes.append(f'<line x1="{left}" x2="{right}" y1="{y:g}" y2="{y:g}"/>')
+    axis_labels = (
+        f'<text text-anchor="end" x="{left - 7}" y="{top + 6}">{plot.y_max:.10g}</text>'
+        f'<text text-anchor="end" x="{left - 7}" y="{bottom}">{plot.y_min:.10g}</text>'
+        f'<text x="{left}" y="{bottom + 19}">{plot.x_min:.10g}</text>'
+        f'<text text-anchor="end" x="{right}" y="{bottom + 19}">{plot.x_max:.10g}</text>'
+        f'<text x="{right + 7}" y="{bottom + 19}">x</text><text x="{left - 7}" y="{top + 23}" text-anchor="end">y</text>'
+    )
+    overlays = ''
+    caption = f'<strong>{e(plot.equation())}</strong>'
+    if step.marker:
+        x = step.marker.x
+        y = plot.value(x)
+        if step.tangent:
+            slope = plot.slope(x)
+            lo, hi = plot.x_min, plot.x_max
+            # Clip in source units so even steep tangent slopes preserve their geometry.
+            if slope != 0 and (
+                abs(slope) * x_span > y_span or not (
+                    plot.y_min <= y + slope * (lo - x) <= plot.y_max
+                    and plot.y_min <= y + slope * (hi - x) <= plot.y_max
+                )
+            ):
+                a, b = sorted((x + (plot.y_min - y) / slope, x + (plot.y_max - y) / slope))
+                lo, hi = max(lo, a), min(hi, b)
+            overlays += (
+                f'<line class="lesson-tangent" x1="{px(lo):.3f}" y1="{py(y + slope * (lo - x)):.3f}"'
+                f' x2="{px(hi):.3f}" y2="{py(y + slope * (hi - x)):.3f}"/>'
+            )
+        overlays += f'<circle class="lesson-marker" cx="{px(x):.3f}" cy="{py(y):.3f}" r="5"><title>{e(step.marker.label)}</title></circle>'
+        caption += f' · {e(step.marker.label)} ({x:.10g}, {y:.10g})'
+        if step.tangent:
+            caption += f' · {e(LESSON_LABELS[language][4])} {slope:.10g}'
+    return (
+        '<figure class="lesson-plot">'
+        f'<svg viewBox="0 0 640 253" role="img" aria-labelledby="{uid}-caption">'
+        f'<defs><clipPath id="{uid}-clip"><rect x="{left}" y="{top}" width="{width}" height="{height}"/></clipPath></defs>'
+        f'<rect class="lesson-plot-frame" x="{left}" y="{top}" width="{width}" height="{height}"/>'
+        f'<g class="lesson-axes">{"".join(axes)}</g>'
+        f'<g clip-path="url(#{uid}-clip)"><polyline class="lesson-curve" points="{path}"/></g>{overlays}'
+        f'<g class="lesson-axis-labels">{axis_labels}</g></svg>'
+        f'<figcaption id="{uid}-caption">{caption}</figcaption></figure>'
+    )
+
+
+def math_steps_html(block, uid, language):
+    _, _, steps_label, hint_label, _ = LESSON_LABELS[language]
+    tabs = lesson_tabs(uid, steps_label, [step.label for step in block.steps])
+    panels = []
+    for i, step in enumerate(block.steps):
+        hint = f'<p class="lesson-hint"><strong>{e(hint_label)}</strong> · {e(step.hint)}</p>' if step.hint else ''
+        panels.append(
+            f'<div class="lesson-panel" id="{uid}-panel-{i}"><h4>{e(step.label)}</h4>'
+            f'{p(step.explanation)}{plot_html(block.plot, step, f"{uid}-{i}", language)}{hint}</div>'
+        )
+    return f'<div data-lesson>{tabs}{"".join(panels)}</div>'
 
 
 def block_html(b, sources, uid, language='zh'):
@@ -92,31 +229,16 @@ def block_html(b, sources, uid, language='zh'):
         else:
             # Re-sanitize even if an object was created by model_construct or modified in memory.
             content = '<div class="safe-svg">' + sanitize_svg(b.svg_markup) + '</div>'
+    elif kind == 'layered_example':
+        content = layered_html(b, 'lesson-' + uid.replace(':', '-'), language)
+    elif kind == 'math_steps':
+        content = math_steps_html(b, 'lesson-' + uid.replace(':', '-'), language)
     elif kind == 'action_checklist':
         content = '<ul class="checklist">' + ''.join(f'<li><label><input type="checkbox" data-action="{e(uid + ":" + x.id)}" {"checked" if x.checked else ""}><span><strong>{e(x.task)}</strong>{p(" · ".join(filter(None, (x.owner, x.due))), "muted")}</span></label></li>' for x in b.items) + '</ul>'
     return f'<article class="block block-{kind}" data-block-type="{kind}">' + (f'<h3>{e(b.title)}</h3>' if b.title else '') + content + p(b.citation_note(language), 'muted') + evidence(b, sources) + '</article>'
 
 
-SCRIPT = r'''
-(() => {
-  const all = () => [...document.querySelectorAll('[data-expandable]')];
-  document.querySelector('[data-expand]').addEventListener('click', () => all().forEach(x => x.open = true));
-  document.querySelector('[data-collapse]').addEventListener('click', () => all().forEach(x => x.open = false));
-  document.querySelector('[data-print]').addEventListener('click', () => window.print());
-  let before = [];
-  window.addEventListener('beforeprint', () => { before = all().map(x => x.open); all().forEach(x => x.open = true); });
-  window.addEventListener('afterprint', () => { all().forEach((x, i) => x.open = before[i] ?? false); });
-  const key = document.querySelector('main').dataset.reportKey;
-  document.querySelectorAll('[data-action]').forEach(input => {
-    const id = key + ':' + input.dataset.action;
-    try { const saved = localStorage.getItem(id); if (saved !== null) input.checked = saved === 'true'; } catch (_) {}
-    input.addEventListener('change', () => { try { localStorage.setItem(id, String(input.checked)); } catch (_) {} });
-  });
-  const sendHeight = () => { if (parent !== window) parent.postMessage({type:'meetingbro-report-height', height:Math.ceil(document.querySelector('main').getBoundingClientRect().height) + 48}, '*'); };
-  new ResizeObserver(sendHeight).observe(document.querySelector('main'));
-  sendHeight();
-})();
-'''
+SCRIPT = Path(__file__).with_name("v2_interactions.js").read_text(encoding="utf-8")
 
 
 def render_report(report, transcript):

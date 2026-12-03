@@ -57,3 +57,55 @@
   .safe-svg [fill="#1F2937" i] { fill: #edf2ef; }
   .safe-svg [stroke="#1F2937" i] { stroke: #edf2ef; }
 }
+
+.lesson-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.lesson-controls[hidden] { display: none }
+.lesson-controls button {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.lesson-controls button[aria-selected="true"],
+.lesson-controls button[aria-pressed="true"] {
+  background: var(--accent-soft-bg);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  font-weight: 700;
+}
+.lesson-panel + .lesson-panel { margin-top: 14px }
+.lesson-panel[role="tabpanel"] { margin-top: 0 }
+.lesson-sentence { font-size: 1.2em; line-height: 1.9 }
+.lesson-word-active {
+  color: var(--accent-primary);
+  font-weight: 700;
+  background: var(--accent-soft-bg);
+}
+.lesson-word-dim { color: var(--muted) }
+.lesson-layer-note, .lesson-hint {
+  border-left: 3px solid var(--accent-border);
+  margin-top: 12px;
+  padding-left: 12px;
+}
+.lesson-plot { max-width: 640px; margin: 14px 0 }
+.lesson-plot svg { display: block; width: 100%; height: auto }
+.lesson-plot-frame { fill: var(--accent-soft-bg); stroke: var(--accent-border) }
+.lesson-axis-labels { fill: currentColor; font-size: 13px }
+.lesson-axes { stroke: var(--muted); stroke-width: 1 }
+.lesson-curve { fill: none; stroke: var(--accent-primary); stroke-width: 2.5 }
+.lesson-tangent { stroke: currentColor; stroke-width: 2; stroke-dasharray: 6 4 }
+.lesson-marker { fill: currentColor; stroke: var(--accent-soft-bg); stroke-width: 2 }
+.lesson-plot figcaption { overflow-wrap: anywhere }
+
+@media print {
+  .lesson-controls { display: none !important }
+  .lesson-panel, .lesson-layer-note { display: block !important }
+  .lesson-panel { break-inside: avoid }
+  .lesson-panel + .lesson-panel { margin-top: 14px }
+  .lesson-word-active { background: transparent; font-weight: inherit; color: inherit }
+  .lesson-word-dim { color: inherit }
+  .block-layered_example, .block-math_steps { break-inside: auto; page-break-inside: auto }
+}

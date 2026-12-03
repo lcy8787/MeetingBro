@@ -46,4 +46,4 @@ where = ["."]
 include = ["meetingbro*"]
 
 [tool.setuptools.package-data]
-"meetingbro.reports" = ["design.css", "v2.css"]
+"meetingbro.reports" = ["design.css", "v2.css", "v2_interactions.js"]

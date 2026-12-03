@@ -268,9 +268,141 @@ class ActionChecklist(Block):
         return self
 
 
+LayerId = Annotated[str, Field(pattern=r'^[A-Za-z0-9_-]{1,32}$')]
+LessonLabel = Annotated[str, Field(min_length=1, max_length=120)]
+LessonText = Annotated[str, Field(min_length=1, max_length=2400)]
+
+
+class ExampleLayer(Data):
+    id: LayerId
+    label: LessonLabel
+
+
+class ExampleWord(Data):
+    text: str = Field(min_length=1, max_length=160)
+    layers: list[LayerId] = Field(max_length=6)
+
+
+class ExampleAnnotation(Data):
+    layer: LayerId
+    text: LessonText
+
+
+class LayeredSentence(Data):
+    label: LessonLabel
+    words: list[ExampleWord] = Field(min_length=1, max_length=120)
+    annotations: list[ExampleAnnotation] = Field(default_factory=list, max_length=6)
+
+
+class LayeredExample(Block):
+    type: Literal['layered_example']
+    layers: list[ExampleLayer] = Field(min_length=1, max_length=6)
+    examples: list[LayeredSentence] = Field(min_length=1, max_length=8)
+
+    @model_validator(mode='after')
+    def layer_references(self):
+        declared = {layer.id for layer in self.layers}
+        if len(declared) != len(self.layers):
+            raise ValueError('Duplicate example layer id')
+        for example in self.examples:
+            if any(set(word.layers) - declared for word in example.words):
+                raise ValueError('Example words must use declared layers')
+            if not any(self.layers[0].id in word.layers and any(char.isalnum() for char in word.text)
+                       for word in example.words):
+                raise ValueError('Each example must reveal text in the first layer')
+            annotations = {annotation.layer for annotation in example.annotations}
+            if annotations - declared or len(annotations) != len(example.annotations):
+                raise ValueError('Example annotations must use distinct declared layers')
+        return self
+
+    def first_layer_index(self, word: ExampleWord) -> int | None:
+        return next((i for i, layer in enumerate(self.layers) if layer.id in word.layers), None)
+
+    def revealed_words(self, example: LayeredSentence, layer_index: int) -> str:
+        return ' · '.join(word.text.strip() for word in example.words
+                          if word.text.strip() and (
+                              (first := self.first_layer_index(word)) is not None and first <= layer_index))
+
+
+PlotNumber = Annotated[float, Field(ge=-1000, le=1000, allow_inf_nan=False)]
+
+
+class PolynomialPlot(Data):
+    # Coefficients ascend from the constant term.
+    coefficients: list[PlotNumber] = Field(min_length=1, max_length=6)
+    x_min: PlotNumber
+    x_max: PlotNumber
+    y_min: PlotNumber
+    y_max: PlotNumber
+
+    @model_validator(mode='after')
+    def viewport(self):
+        if self.x_max - self.x_min < 1e-6 or self.y_max - self.y_min < 1e-6:
+            raise ValueError('Plot bounds must be ordered and at least 0.000001 apart')
+        return self
+
+    def value(self, x):
+        result = 0.0
+        for coefficient in reversed(self.coefficients):
+            result = result * x + coefficient
+        return result
+
+    def slope(self, x):
+        result = 0.0
+        for power in reversed(range(1, len(self.coefficients))):
+            result = result * x + power * self.coefficients[power]
+        return result
+
+    def equation(self):
+        terms = []
+        for power, coefficient in reversed(list(enumerate(self.coefficients))):
+            if coefficient == 0:
+                continue
+            term = '' if power and abs(coefficient) == 1 else format(abs(coefficient), '.15g')
+            if power:
+                term += 'x' + ('²³⁴⁵'[power - 2] if power > 1 else '')
+            if coefficient < 0:
+                terms.append((' − ' if terms else '−') + term)
+            else:
+                terms.append((' + ' if terms else '') + term)
+        return 'y = ' + (''.join(terms) or '0')
+
+
+class MathMarker(Data):
+    x: PlotNumber
+    label: LessonLabel
+
+
+class MathStep(Data):
+    label: LessonLabel
+    explanation: LessonText
+    hint: str = Field(default='', max_length=2400)
+    marker: MathMarker | None = None
+    tangent: bool = False
+
+
+class MathSteps(Block):
+    type: Literal['math_steps']
+    plot: PolynomialPlot
+    steps: list[MathStep] = Field(min_length=1, max_length=8)
+
+    @model_validator(mode='after')
+    def markers(self):
+        for step in self.steps:
+            marker = step.marker
+            if marker is None:
+                if step.tangent:
+                    raise ValueError('Plot tangent requires a marker')
+                continue
+            if not (self.plot.x_min <= marker.x <= self.plot.x_max and
+                    self.plot.y_min <= self.plot.value(marker.x) <= self.plot.y_max):
+                raise ValueError('Plot marker must be inside the viewport')
+        return self
+
+
 VisualBlock = Annotated[NoticeBoard | StepCards | FlowChain | Timeline | ComparisonCards | CorrectionDiff |
     RatingList | RubricBars | ConceptGrid | MetricComparison | DataTable | CalloutQuote | FlashcardQA |
-    VisualDiagram | ActionChecklist, Field(discriminator='type')]
+    VisualDiagram | ActionChecklist | LayeredExample | MathSteps, Field(discriminator='type')]
 BLOCK_ADAPTER = TypeAdapter(VisualBlock)
 
 
@@ -354,6 +486,7 @@ class SummaryReportV2(Data):
     parts: list[Part] = Field(min_length=1, max_length=128)
     generation_method: Literal['llm'] = 'llm'
     language: Literal['zh', 'en', 'de'] = 'zh'
+    summary_kind: Literal['meeting', 'lesson'] | None = None
     coverage: Literal['complete', 'partial'] = 'complete'
     missing_parts: list[CoverageGap] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)

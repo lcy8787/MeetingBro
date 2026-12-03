@@ -1,5 +1,6 @@
-"""Readable, inert Markdown for all fifteen block types."""
+"""Readable, inert Markdown for report blocks."""
 from html import escape
+from .v2_render import LESSON_LABELS
 from .v2_schema import SummaryReportV2
 
 
@@ -68,6 +69,30 @@ def block_markdown(b, language='zh'):
         else:
             # Retain the sanitized drawing as inert source, never active markup.
             lines.append('```xml\n' + b.svg_markup.replace('```', '') + '\n```')
+    elif t == 'layered_example':
+        for example in b.examples:
+            lines += [f'#### {md(example.label)}', md(''.join(word.text for word in example.words))]
+            annotations = {note.layer: note.text for note in example.annotations}
+            for layer_index, layer in enumerate(b.layers):
+                words = b.revealed_words(example, layer_index)
+                annotation = annotations.get(layer.id)
+                item = f'- **{md(layer.label)}** · {md(words)}'
+                lines.append(item + (f' · {md(annotation)}' if annotation else ''))
+    elif t == 'math_steps':
+        plot = b.plot
+        _, _, _, hint_label, slope_label = LESSON_LABELS[language]
+        lines.append(f'**{md(plot.equation())}** · x ∈ [{plot.x_min:.10g}, {plot.x_max:.10g}]'
+                     f' · y ∈ [{plot.y_min:.10g}, {plot.y_max:.10g}]')
+        for step in b.steps:
+            lines += [f'#### {md(step.label)}', md(step.explanation)]
+            if step.marker:
+                x = step.marker.x
+                marker = f'{md(step.marker.label)} ({x:.10g}, {plot.value(x):.10g})'
+                if step.tangent:
+                    marker += f' · {slope_label} {plot.slope(x):.10g}'
+                lines.append(marker)
+            if step.hint:
+                lines.append(f'**{hint_label}** · {md(step.hint)}')
     elif t == 'action_checklist':
         lines += [f'- [{"x" if x.checked else " "}] {md(x.task)}' + (f' · {md(x.owner)}' if x.owner else '') + (f' · {md(x.due)}' if x.due else '') for x in b.items]
     if b.source_refs:

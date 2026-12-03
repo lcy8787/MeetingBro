@@ -5,13 +5,13 @@ import re
 import xml.etree.ElementTree as ET
 from pydantic import ValidationError
 from .errors import ReportValidationError, validation_at
-from .v2_schema import SummaryReportV2, BLOCK_ADAPTER, SourceRef, fallback_block
+from .v2_schema import SummaryReportV2, BLOCK_ADAPTER, LayeredExample, SourceRef, fallback_block
 
 
 # Presentation metadata may contain structural indices, not factual quantities.
 STRUCTURAL = {'schema_version', 'type', 'columns', 'part_number', 'part_id', 'id', 'position', 'direction',
               'tone', 'variant', 'diagram_kind', 'step_label', 'trend', 'source_refs', 'max_level',
-              'level', 'percentage', 'svg_markup', 'error_highlight', 'fix_highlight'}
+              'level', 'percentage', 'svg_markup', 'error_highlight', 'fix_highlight', 'layer', 'plot'}
 
 
 def content_text(value):
@@ -24,7 +24,7 @@ def content_text(value):
             yield from content_text(item)
     elif isinstance(value, dict):
         for key, item in value.items():
-            if key not in STRUCTURAL:
+            if key not in STRUCTURAL and (key != 'layers' or not all(isinstance(layer, str) for layer in item)):
                 yield from content_text(item)
 
 
@@ -45,22 +45,93 @@ def source_excerpt(quote, source):
     return source[match.start():match.end()] if match else None
 
 
-def validate_v2(payload, chunk, metadata, language, validate_text):
+_SUPERSCRIPTS = str.maketrans({'²': '^2', '³': '^3', '⁴': '^4', '⁵': '^5', '−': '-'})
+
+
+def _ground_polynomial(block, evidence):
+    def normalize(value):
+        value = value.translate(_SUPERSCRIPTS).casefold()
+        value = re.sub(r'(?<![a-z])x\s*(?:squared|平方)', 'x^2', value)
+        value = re.sub(r'(?<![a-z])x\s*(?:cubed|立方)', 'x^3', value)
+        value = re.sub(r'(?<=\d)\s*(?:[·×*]\s*)?(?=x)', '', value)
+        return re.sub(r'\s*([+\-^])\s*', r'\1', value).strip()
+
+    equation = normalize(block.plot.equation().partition('=')[2])
+    # Require the full expression, with operators preserved. Do not match a
+    # term of a different polynomial, the tail of a coefficient, or an exponent.
+    postfix = r'(?![a-z0-9_^/%]|\.\d|[+*-][a-z0-9(])'
+    prefix = r'(?<![a-z0-9_.^/+*-])'
+    if not any(re.search(prefix + re.escape(equation) + postfix, normalize(text)) for text in evidence):
+        raise ReportValidationError('Polynomial is absent from transcripts', code='unsupported_report_claim')
+
+
+def is_practice_type(block_type):
+    return isinstance(block_type, str) and any(
+        name in block_type.casefold() for name in ('flashcard', 'quiz', 'exercise')
+    )
+
+
+def _combine_layered_examples(blocks):
+    combined = []
+    for block in blocks:
+        previous = combined[-1] if combined else None
+        if not (isinstance(previous, LayeredExample) and isinstance(block, LayeredExample)
+                and previous.layers == block.layers
+                and len(previous.examples) + len(block.examples) <= 8):
+            combined.append(block)
+            continue
+        refs = {(ref.segment_id, ref.timestamp_label, ref.quote, ref.quote_mismatch): ref
+                for ref in [*previous.source_refs, *block.source_refs]}
+        if len(refs) > 64:
+            combined.append(block)
+            continue
+        titles = dict.fromkeys(title for title in (previous.title, block.title) if title)
+        combined[-1] = previous.model_copy(update={
+            'title': ' · '.join(titles),
+            'examples': [*previous.examples, *block.examples],
+            'source_refs': list(refs.values()),
+        })
+    return combined
+
+
+def validate_v2(payload, chunk, metadata, language, validate_text, *, strict_sources=False,
+                preserve_meeting_layout=False):
     raw = deepcopy(payload)
-    for field in ('generation_method', 'language', 'coverage', 'missing_parts', 'warnings'):
+    for field in ('generation_method', 'language', 'summary_kind', 'coverage', 'missing_parts', 'warnings'):
         raw.pop(field, None)
     repairs = 0
+    invalid_layout = False
     if not isinstance(raw.get('parts'), list):
         raise ValueError('Expected report parts')
     for part in raw['parts']:
         if not isinstance(part, dict) or not isinstance(part.get('blocks'), list):
             raise ValueError('Expected chapter with blocks')
-        for index, block in enumerate(part['blocks']):
+        if strict_sources:
+            kept = [b for b in part['blocks']
+                    if not isinstance(b, dict) or not is_practice_type(b.get('type'))]
+            part['blocks'] = kept
+        formatted = []
+        for block in part['blocks']:
+            kind = block.get('type') if isinstance(block, dict) else None
+            if preserve_meeting_layout and kind == 'comparison_cards' and isinstance(block.get('items'), list):
+                # Column count is a presentation choice. Do not turn valid option data into prose.
+                block.setdefault('columns', 2 if len(block['items']) < 3 else 3)
+                if block['columns'] not in (2, 3):
+                    block['columns'] = 2 if len(block['items']) < 3 else 3
             try:
                 BLOCK_ADAPTER.validate_python(block)
             except ValidationError:
-                part['blocks'][index] = fallback_block(block)
+                if preserve_meeting_layout and kind in ('comparison_cards', 'data_table', 'timeline', 'metric_comparison'):
+                    invalid_layout = True
+                    continue
+                block = fallback_block(block)
                 repairs += 1
+            formatted.append(block)
+        part['blocks'] = formatted
+    if strict_sources:
+        raw['parts'] = [part for part in raw['parts'] if part['blocks']]
+        if not raw['parts']:
+            raise ReportValidationError('No summary content', code='invalid_report_structure', location='parts')
     doc = SummaryReportV2.model_validate(raw)
     doc.language = language
     sources = {}
@@ -68,12 +139,19 @@ def validate_v2(payload, chunk, metadata, language, validate_text):
         sources[key] = sources.get(key, '') + ' ' + text
     all_ids = list(sources)
     omitted = []
+    invalid_sources = []
     retained_parts = []
     for part_index, part in enumerate(doc.parts):
         kept = []
         for block_index, block in enumerate(part.blocks):
             path = f'parts.{part_index}.blocks.{block_index}'
             with validation_at(path):
+                if strict_sources and (not block.source_refs or any(
+                        ref.segment_id not in sources or not ref.quote.strip()
+                        or len(ref.quote) > 96 or source_excerpt(ref.quote, sources[ref.segment_id]) is None
+                        for ref in block.source_refs)):
+                    invalid_sources.append(path)
+                    continue
                 if not block.source_refs and len(all_ids) <= 64:
                     block.source_refs = [SourceRef(segment_id=key) for key in all_ids]
                 ids = [ref.segment_id for ref in block.source_refs] or all_ids
@@ -95,19 +173,32 @@ def validate_v2(payload, chunk, metadata, language, validate_text):
                         ref.quote = sources[ref.segment_id].strip()
                     segment = metadata[ref.segment_id]
                     ref.timestamp_label = segment.source_filename or f'{int(segment.start_time // 60):02d}:{int(segment.start_time % 60):02d}'
+                cited_text = sources
+                if strict_sources:
+                    cited_text = {}
+                    for ref in block.source_refs:
+                        cited_text[ref.segment_id] = cited_text.get(ref.segment_id, '') + ' ' + ref.quote
                 try:
                     # Validate fields separately: joining adjacent labels can create a new spoken number.
                     for claim in content_text(block.model_dump()):
-                        validate_text(claim, ids, sources)
+                        validate_text(claim, ids, cited_text)
+                    if block.type == 'layered_example':
+                        for example in block.examples:
+                            sentence = ''.join(word.text for word in example.words)
+                            if not any(source_excerpt(sentence, ref.quote) is not None for ref in block.source_refs):
+                                raise ReportValidationError('Layered example is absent from its excerpts',
+                                                            code='unsupported_report_claim')
+                    if block.type == 'math_steps':
+                        _ground_polynomial(block, [ref.quote for ref in block.source_refs])
                     if block.type == 'visual_diagram' and block.diagram_kind == 'inline_svg':
-                        validate_text(' '.join(ET.fromstring(block.svg_markup).itertext()), ids, sources)
+                        validate_text(' '.join(ET.fromstring(block.svg_markup).itertext()), ids, cited_text)
                     if block.type == 'rubric_bars':
                         for item in block.items:
-                            validate_text(f'{item.percentage:g}%', ids, sources)
+                            validate_text(f'{item.percentage:g}%', ids, cited_text)
                     if block.type == 'rating_list':
-                        validate_text(str(block.max_level), ids, sources)
+                        validate_text(str(block.max_level), ids, cited_text)
                         for item in block.items:
-                            validate_text(str(item.level), ids, sources)
+                            validate_text(str(item.level), ids, cited_text)
                 except ReportValidationError as exc:
                     if exc.code != 'unsupported_report_claim':
                         raise
@@ -118,7 +209,11 @@ def validate_v2(payload, chunk, metadata, language, validate_text):
             part.blocks = kept
             retained_parts.append(part)
     if not retained_parts:
-        raise ReportValidationError('No verified report blocks', code='unsupported_report_claim', location=omitted[0])
+        if invalid_sources:
+            raise ReportValidationError('No verified transcript excerpts', code='invalid_report_evidence',
+                                        location=invalid_sources[0])
+        raise ReportValidationError('No verified report blocks', code='unsupported_report_claim',
+                                    location=next(iter(omitted), 'parts'))
     doc.parts = retained_parts
     generic_title = {'zh': '錄音摘要', 'en': 'Recording summary', 'de': 'Zusammenfassung'}[language]
 
@@ -138,13 +233,26 @@ def validate_v2(payload, chunk, metadata, language, validate_text):
             part.part_title = next((b.title for b in part.blocks if b.title), generic_title)
         if not supported(part.part_subtitle, ids, 'part_subtitle'):
             part.part_subtitle = ''
+        part.blocks = _combine_layered_examples(part.blocks)
     meta = doc.meta
     for field in ('category', 'lead', 'title', 'icon'):
-        if not supported(getattr(meta, field), all_ids, 'meta.' + field):
+        if (field == 'title' and not meta.title.strip()) or not supported(getattr(meta, field), all_ids, 'meta.' + field):
             setattr(meta, field, generic_title if field == 'title' else '')
     meta.tags = [tag for tag in meta.tags if all(supported(v, all_ids, 'meta.tags') for v in (tag.label, tag.value))]
     if meta.hero_callout and not all(supported(v, all_ids, 'meta.hero_callout') for v in content_text(meta.hero_callout.model_dump())):
         meta.hero_callout = None
+    if strict_sources and (invalid_layout or invalid_sources or any('.blocks.' in path for path in omitted)):
+        doc.coverage = 'partial'
+    if invalid_layout:
+        doc.warnings.append({
+            'zh': '部分會議比較或時間線未能核對格式。',
+            'en': 'Some meeting comparison or timeline data could not be verified.',
+            'de': 'Einige Vergleichs- oder Zeitachsendaten konnten nicht geprüft werden.',
+        }[language])
+    if invalid_sources:
+        doc.warnings.append({'zh': '已略去未能與逐字稿核對來源的內容。',
+                             'en': 'Content without verified transcript excerpts was omitted.',
+                             'de': 'Inhalte ohne verifizierte Transkriptauszüge wurden ausgelassen.'}[language])
     if omitted:
         logging.getLogger(__name__).warning('Omitted unsupported quantities at %s', ', '.join(omitted))
         doc.warnings.append({'zh': '已略去含未核實數值的區塊或標題文字，可展開來源核對其餘內容。',

@@ -9,11 +9,12 @@ import json
 import logging
 from pydantic import ValidationError
 import re
-from typing import Protocol, Sequence
+from typing import Literal, Protocol, Sequence
 
 from ..llm.openai_compatible import LLMResponseError, extract_json_object
 from ..schemas import DesignFinding, LanguageCode, MissingReportPart, ReportBlock, ReportDocument, ReportOption, ReportSection, TranscriptSegment
 from ..report_contracts import CHART_TYPES, TABLE_TYPES, component_kind
+from .chapter_summary import generate_summary
 from .design import validate_layout, review_design
 from .evidence import numeric, validate_component_fields, validate_visual
 from .relations import compose_item
@@ -45,6 +46,10 @@ _LANGUAGES = {"en": "English", "zh": "Traditional Chinese", "de": "German"}
 
 
 _GAP_REASONS = {
+    'model_call_budget_exhausted': ('Model-call limit reached', '已達模型請求上限', 'Modellanfragelimit erreicht'),
+    'unplanned_transcript_span': ('Interval missing from plan', '大綱未涵蓋此時段', 'Abschnitt fehlt im Plan'),
+    'uncited_transcript_span': ('No verified citation from interval', '此時段缺少已核實的引文', 'Kein verifiziertes Zitat für den Abschnitt'),
+    'unverified_chapter_content': ('Some chapter content could not be verified', '部分章節內容未能核實', 'Teile des Kapitels konnten nicht verifiziert werden'),
     'output_truncated': ('Output limit reached', '回答達到長度上限', 'Ausgabelimit erreicht'),
     'ambiguous_response': ('Multiple answers returned', '回答含多份 JSON', 'Mehrere Antworten erhalten'),
     'empty_response': ('No final answer', '模型未提供最終回答', 'Keine endgültige Antwort'),
@@ -63,8 +68,8 @@ _GAP_REASONS = {
 
 
 def _coverage_notice(doc, language):
-    labels = {'en': 'Partial summary · Recording intervals with incomplete coverage', 'zh': '部分摘要 · 未完整涵蓋的錄音時段',
-              'de': 'Teilzusammenfassung · Unvollständig erfasste Aufnahmeabschnitte'}
+    labels = {'en': 'Partial summary · Incomplete transcript coverage', 'zh': '部分摘要 · 未完整涵蓋的逐字稿段落',
+              'de': 'Teilzusammenfassung · Unvollständig erfasste Transkriptabschnitte'}
     notices = [labels[language]]
     def clock(seconds):
         minutes, seconds = divmod(max(0, int(seconds)), 60)
@@ -72,7 +77,13 @@ def _coverage_notice(doc, language):
     for gap in doc.missing_parts:
         messages = _GAP_REASONS.get(gap.reason)
         reason = messages[('en', 'zh', 'de').index(language)] if messages else gap.reason
-        notices.append(f'{clock(gap.start_time)}–{clock(gap.end_time)} ({reason})')
+        if gap.start_time == gap.end_time == 0:
+            template = {'en': 'Transcript span {part}', 'zh': '逐字稿第 {part} 段',
+                        'de': 'Transkriptabschnitt {part}'}[language]
+            location = template.format(part=gap.part)
+        else:
+            location = f'{clock(gap.start_time)}–{clock(gap.end_time)}'
+        notices.append(f'{location} ({reason})')
     return ' · '.join(notices)
 
 
@@ -568,7 +579,17 @@ def _deduplicate(doc: ReportDocument, metadata: dict[str, TranscriptSegment]) ->
 
 
 def generate_report(segments: Sequence[TranscriptSegment], *, language: LanguageCode,
-                    client: ChatClient | None = None, max_model_calls: int | None = None) -> ReportDocument | SummaryReportV2:
+                    client: ChatClient | None = None, max_model_calls: int | None = None,
+                    summary_kind: Literal['meeting', 'lesson'] | None = None) -> ReportDocument | SummaryReportV2:
+    if summary_kind is not None:
+        if summary_kind not in ('meeting', 'lesson'):
+            raise ValueError('Unknown summary kind')
+        if client is None:
+            raise ReportGenerationError('No summary model is configured. Only the transcript is available.')
+        return generate_summary(segments, language=language, language_name=_LANGUAGES[language],
+                                client=client, summary_kind=summary_kind, max_model_calls=max_model_calls,
+                                validate_text=_validate_text, coverage_notice=_coverage_notice,
+                                error_class=ReportGenerationError)
     chunks = _chunks(segments)
     if not chunks:
         raise ValueError('No transcript available for report generation')
