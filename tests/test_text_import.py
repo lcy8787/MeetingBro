@@ -6,8 +6,10 @@ import pytest
 from fastapi import HTTPException
 
 from meetingbro import main
+from meetingbro.jobs import final_summary
 from meetingbro.jobs.final_summary import FinalSummaryWorker
-from meetingbro.schemas import ExportMeetingRequest, ImportTextRequest
+from meetingbro.resources.coordinator import InferenceCoordinator
+from meetingbro.schemas import ExportMeetingRequest, GenerateReportRequest, ImportTextRequest, ReportDocument
 from meetingbro.storage.db import Storage
 from meetingbro.summarization.llm import LLMSummarizer
 
@@ -73,6 +75,7 @@ def test_import_keeps_original_text_and_blocks_concurrent_report(text_import_bac
 
 def test_text_import_retries_with_configured_model_and_exports_html(text_import_backend, tmp_path, monkeypatch):
     storage, worker = text_import_backend
+    monkeypatch.setenv("MEETINGBRO_EXPORT_ROOT", str(tmp_path / "exports"))
     quote = "Review the draft <script>before publishing</script>."
     text = f"# Launch notes\n\n{quote}\n"
     title = "Launch notes"
@@ -121,5 +124,71 @@ def test_text_import_retries_with_configured_model_and_exports_html(text_import_
             assert "&lt;script&gt;before publishing&lt;/script&gt;" in html
         finally:
             await worker.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("kind", ["meeting", "lesson"])
+def test_import_keeps_summary_kind_for_automatic_and_manual_generation(text_import_backend, monkeypatch, kind):
+    storage, worker = text_import_backend
+    generated_kinds = []
+
+    def generate(segments, *, language, client, summary_kind):
+        generated_kinds.append(summary_kind)
+        return ReportDocument(title="Saved report", generation_method="llm")
+
+    monkeypatch.setattr(main.OpenAICompatibleClient, "from_env", classmethod(lambda cls: object()))
+    monkeypatch.setattr(main, "generate_report", generate)
+    monkeypatch.setattr(final_summary, "generate_report", generate)
+    monkeypatch.setattr(main.app.state, "inference_coordinator", InferenceCoordinator(), raising=False)
+
+    async def exercise():
+        worker.start()
+        try:
+            meeting = await main.import_text(ImportTextRequest(filename="notes.txt", text="Original text", summary_kind=kind))
+            async with asyncio.timeout(3):
+                while storage.get_final_summary_job(meeting.id)["status"] not in {"failed", "succeeded"}:
+                    await asyncio.sleep(0.01)
+            assert storage.get_final_summary_job(meeting.id)["status"] == "succeeded"
+            history = await main.list_meetings_endpoint(limit=100)
+            assert history[0].summary_kind == meeting.summary_kind == kind
+            await main.generate_meeting_report(meeting.id)
+            with pytest.raises(HTTPException) as error:
+                other_kind = "meeting" if kind == "lesson" else "lesson"
+                await main.generate_meeting_report(meeting.id, GenerateReportRequest(summary_kind=other_kind))
+            assert error.value.status_code == 409
+            assert generated_kinds == [kind, kind]
+        finally:
+            await worker.close()
+
+    asyncio.run(exercise())
+
+
+def test_legacy_regeneration_sets_kind_when_report_is_saved(text_import_backend, monkeypatch):
+    storage, _ = text_import_backend
+    generated_kinds = []
+
+    def generate(segments, *, language, client, summary_kind=None):
+        generated_kinds.append(summary_kind)
+        if len(generated_kinds) == 2:
+            raise main.ReportGenerationError("Model failed")
+        return ReportDocument(title="Saved report", generation_method="llm")
+
+    monkeypatch.setattr(main.OpenAICompatibleClient, "from_env", classmethod(lambda cls: object()))
+    monkeypatch.setattr(main, "generate_report", generate)
+    monkeypatch.setattr(main.app.state, "inference_coordinator", InferenceCoordinator(), raising=False)
+
+    async def exercise():
+        meeting = await main.import_text(ImportTextRequest(filename="notes.txt", text="Original text"))
+        storage.suspend_pending_final_summary_jobs()
+        old_report = await main.generate_meeting_report(meeting.id)
+        assert storage.get_meeting(meeting.id)["summary_kind"] is None
+        with pytest.raises(HTTPException, match="502"):
+            await main.generate_meeting_report(meeting.id, GenerateReportRequest(summary_kind="meeting"))
+        assert storage.get_meeting(meeting.id)["summary_kind"] is None
+        new_report = await main.generate_meeting_report(meeting.id, GenerateReportRequest(summary_kind="lesson"))
+        assert storage.get_meeting(meeting.id)["summary_kind"] == "lesson"
+        assert await main.list_reports(meeting.id) == [old_report, new_report]
+        assert generated_kinds == [None, "meeting", "lesson"]
 
     asyncio.run(exercise())

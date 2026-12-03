@@ -9,6 +9,7 @@ from .report_contracts import ComponentType
 from .reports.v2_schema import SummaryReportV2
 
 
+SummaryKind = Literal["meeting", "lesson"]
 LanguageCode = Literal["zh", "en", "de"]
 OriginalLanguage = Literal["zh", "en", "de", "unknown"]
 
@@ -214,12 +215,18 @@ class MeetingListItem(BaseModel):
     segment_count: int = 0
     title: Optional[str] = None
     source_filename: Optional[str] = None
+    summary_kind: SummaryKind | None = None
 
 
 class ImportTextRequest(BaseModel):
     filename: str
     text: str
     language: LanguageCode = "zh"
+    summary_kind: SummaryKind | None = None
+
+
+class GenerateReportRequest(BaseModel):
+    summary_kind: SummaryKind | None = None
 
 
 class SessionStatePayload(BaseModel):

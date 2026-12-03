@@ -10,7 +10,8 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
+from weakref import WeakValueDictionary
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -24,6 +25,7 @@ from .audio import AudioSource, MicrophoneSource, MixedAudioSource, SystemAudioL
 from .audio.devices import enumerate_audio_devices
 from .exporter import export_meeting
 from .hardware import HardwareProfile, detect_hardware_profile
+from .exercises import router as exercise_router
 from .jobs.final_summary import FinalSummaryWorker
 from .llm.openai_compatible import OpenAICompatibleClient, OpenAICompatibleConfig, _load_dotenv_if_present, is_local_ollama_url
 from .reports.generator import ReportGenerationError, generate_report
@@ -33,12 +35,14 @@ from .schemas import (
     ErrorPayload,
     ExportMeetingRequest,
     ExportMeetingResponse,
+    GenerateReportRequest,
     ImportTextRequest,
     LanguageCode,
     MeetingListItem,
     Note,
     ReportRevision,
     SessionStatePayload,
+    SummaryKind,
     SummarySnapshot,
     TranscriptSegment,
 )
@@ -412,9 +416,12 @@ async def lifespan(app: FastAPI):
     app.state.inference_coordinator.start()
     # Launching the app must not resume legacy paid jobs without a user request.
     storage.suspend_pending_final_summary_jobs()
-    app.state.final_summary_worker = FinalSummaryWorker(storage, LLMSummarizer, app.state.inference_coordinator, report_only=True)
+    app.state.report_locks = WeakValueDictionary()
+    app.state.final_summary_worker = FinalSummaryWorker(
+        storage, LLMSummarizer, app.state.inference_coordinator, report_only=True,
+        report_locks=app.state.report_locks,
+    )
     app.state.final_summary_worker.start()
-    app.state.report_locks = {}
     app.state.hardware_profile = hardware
     app.state.asr = asr
     app.state.asr_engine = asr_engine
@@ -536,6 +543,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="MeetingBro backend", version="0.1.0", lifespan=lifespan)
+app.state.report_locks = WeakValueDictionary()
+app.include_router(exercise_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -726,7 +735,7 @@ async def import_text(req: ImportTextRequest) -> MeetingListItem:
         )
         for sequence, part in enumerate(_split_import_text(text), 1)
     ]
-    await app.state.final_summary_worker.enqueue_text_import(segments, filename, req.language)
+    await app.state.final_summary_worker.enqueue_text_import(segments, filename, req.language, req.summary_kind)
     return MeetingListItem(
         id=meeting_id,
         started_at=now,
@@ -735,6 +744,7 @@ async def import_text(req: ImportTextRequest) -> MeetingListItem:
         segment_count=len(segments),
         title=filename,
         source_filename=filename,
+        summary_kind=req.summary_kind,
     )
 
 
@@ -758,6 +768,7 @@ async def list_meetings_endpoint(
                 segment_count=int(m["segment_count"] or 0),
                 title=title,
                 source_filename=str(filename) if filename is not None else None,
+                summary_kind=m.get("summary_kind"),
             )
         )
     return items
@@ -767,12 +778,13 @@ async def list_meetings_endpoint(
 async def delete_meeting_endpoint(meeting_id: str) -> dict[str, bool]:
     """Delete a past meeting and all of its data (transcript, summaries, notes)."""
     storage: Storage = app.state.storage
-    if storage.get_meeting(meeting_id) is None:
-        raise HTTPException(status_code=404, detail="meeting not found")
-    registry = getattr(app.state, "sessions", None)
-    if registry is not None and registry.contains_meeting(meeting_id):
-        raise HTTPException(status_code=409, detail="Stop the recording before deleting it")
-    storage.delete_meeting(meeting_id)
+    async with _report_lock(meeting_id):
+        if storage.get_meeting(meeting_id) is None:
+            raise HTTPException(status_code=404, detail="meeting not found")
+        registry = getattr(app.state, "sessions", None)
+        if registry is not None and registry.contains_meeting(meeting_id):
+            raise HTTPException(status_code=409, detail="Stop the recording before deleting it")
+        storage.delete_meeting(meeting_id)
     return {"deleted": True}
 
 
@@ -834,54 +846,61 @@ async def report_markdown_text(meeting_id: str, report_id: str, revision: int) -
 @app.get("/meetings/{meeting_id}/final-summary-job")
 async def get_final_summary_job(meeting_id: str) -> dict:
     storage: Storage = app.state.storage
-    job = storage.get_final_summary_job(meeting_id)
+    job = await asyncio.to_thread(storage.get_final_summary_job, meeting_id)
     if job is None:
         raise HTTPException(status_code=404, detail="final summary job not found")
     return {key: value for key, value in job.items() if key != "vocabulary"}
 
 
+def _report_lock(meeting_id: str) -> asyncio.Lock:
+    lock = app.state.report_locks.setdefault(meeting_id, asyncio.Lock())
+    if lock.locked():
+        raise HTTPException(status_code=409, detail="A summary is already being generated for this meeting")
+    return lock
+
+
 @app.post("/meetings/{meeting_id}/final-summary-job/retry")
 async def retry_final_summary_job(meeting_id: str) -> dict:
     storage: Storage = app.state.storage
-    job = storage.get_final_summary_job(meeting_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="final summary job not found")
-    if job['status'] != 'failed':
-        raise HTTPException(status_code=409, detail="only failed jobs can be retried")
-    lock = getattr(app.state, "report_locks", {}).get(meeting_id)
-    if lock is not None and lock.locked() and (storage.get_meeting(meeting_id) or {}).get("source_filename"):
-        raise HTTPException(status_code=409, detail="A summary is already being generated for this meeting")
-    result = await app.state.final_summary_worker.enqueue(meeting_id, job['language'], job['vocabulary'])
+    async with _report_lock(meeting_id):
+        job = await asyncio.to_thread(storage.get_final_summary_job, meeting_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="final summary job not found")
+        if job['status'] != 'failed':
+            raise HTTPException(status_code=409, detail="only failed jobs can be retried")
+        result = await app.state.final_summary_worker.enqueue(meeting_id, job['language'], job['vocabulary'])
     return {key: value for key, value in result.items() if key != "vocabulary"}
 
 
 @app.post("/meetings/{meeting_id}/reports/generate", response_model=ReportRevision)
-async def generate_meeting_report(meeting_id: str) -> ReportRevision:
+async def generate_meeting_report(meeting_id: str, req: GenerateReportRequest | None = None) -> ReportRevision:
     """Generate a new revision off the event loop; recording remains independent."""
     storage: Storage = app.state.storage
-    lock = app.state.report_locks.setdefault(meeting_id, asyncio.Lock())
-    if lock.locked():
-        raise HTTPException(status_code=409, detail="A summary is already being generated for this meeting")
-    async with lock:
+    async with _report_lock(meeting_id):
         meeting = await asyncio.to_thread(storage.get_meeting, meeting_id)
         if meeting is None:
             raise HTTPException(status_code=404, detail="meeting not found")
         segments = await asyncio.to_thread(storage.list_segments, meeting_id)
         if not any(s.text.strip() for s in segments):
             raise HTTPException(status_code=422, detail="meeting has no transcript")
+        selected_kind = req.summary_kind if req is not None else None
+        stored_kind = meeting.get("summary_kind")
+        if selected_kind is not None and stored_kind is not None and selected_kind != stored_kind:
+            raise HTTPException(status_code=409, detail="The summary type is already set for this recording")
+        summary_kind = stored_kind or selected_kind
+        generation_options = {"summary_kind": summary_kind} if summary_kind is not None else {}
         language = meeting.get("preferred_summary_language")
         if language not in ("zh", "en", "de"):
             language = "en"
-        if meeting.get("source_filename"):
-            job = storage.get_final_summary_job(meeting_id)
-            if job is not None and job["status"] in {"queued", "running"}:
-                raise HTTPException(status_code=409, detail="A summary is already being generated for this meeting")
+        job = await asyncio.to_thread(storage.get_final_summary_job, meeting_id)
+        if job is not None and job["status"] in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="A summary is already being generated for this meeting")
         client = OpenAICompatibleClient.from_env()
         if client is None:
             raise HTTPException(status_code=503, detail="No summary model is configured. Open model settings to configure one; only the transcript is available.")
         try:
             document = await app.state.inference_coordinator.run(
-                lambda: generate_report(segments, language=language, client=client))
+                lambda: generate_report(segments, language=language, client=client, **generation_options))
         except ReportGenerationError as exc:
             detail = {'code': exc.code, 'message': str(exc)}
             if exc.location:
@@ -893,7 +912,7 @@ async def generate_meeting_report(meeting_id: str) -> ReportRevision:
         report = ReportRevision(report_id=report_id, meeting_id=meeting_id, report_type="meeting",
                                 revision=revision, document=document, created_at=datetime.now(timezone.utc))
         try:
-            await asyncio.to_thread(storage.insert_report_revision, report)
+            await asyncio.to_thread(storage.insert_report_revision, report, selected_kind if stored_kind is None else None)
         except (ValueError, sqlite3.IntegrityError) as exc:
             raise HTTPException(status_code=409, detail="Meeting or report changed during generation") from exc
         return report
@@ -1078,6 +1097,7 @@ async def session_ws(
     ws: WebSocket,
     source: str = Query(default="mic"),
     summary_language: str = Query(default="zh"),
+    summary_kind: Annotated[SummaryKind | None, Query()] = None,
     forced_language: Optional[str] = Query(default=None),
     vocabulary_hint: Optional[str] = Query(default=None),
     runtime_profile: Optional[str] = Query(default=None),
@@ -1249,6 +1269,7 @@ async def session_ws(
                 translator=LLMTranslator(),
                 storage=app.state.storage,
                 enqueue_final_summary=app.state.final_summary_worker.enqueue,
+                summary_kind=summary_kind,
                 inference_coordinator=app.state.inference_coordinator,
                 # The summary page owns periodic requests. Stopping capture
                 # queues one final report after all transcript audio is flushed.

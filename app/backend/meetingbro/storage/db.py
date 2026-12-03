@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
 
-from ..schemas import SummaryReportV2, Note, ReportRevision, Speaker, SummarySnapshot, SummaryType, TranscriptSegment
+from ..schemas import SummaryReportV2, Note, ReportRevision, Speaker, SummarySnapshot, SummaryKind, SummaryType, TranscriptSegment
 
 
 SCHEMA = """
@@ -149,18 +149,32 @@ class Storage:
             if not self._conn.execute("SELECT 1 FROM meetingbro_migrations WHERE version = 6").fetchone():
                 self._conn.execute("ALTER TABLE meetings ADD COLUMN source_filename TEXT")
                 self._conn.execute("INSERT INTO meetingbro_migrations(version) VALUES (6)")
+            if not self._conn.execute("SELECT 1 FROM meetingbro_migrations WHERE version = 7").fetchone():
+                self._conn.execute("ALTER TABLE meetings ADD COLUMN summary_kind TEXT CHECK(summary_kind IN ('meeting', 'lesson'))")
+                self._conn.execute("INSERT INTO meetingbro_migrations(version) VALUES (7)")
+            if not self._conn.execute("SELECT 1 FROM meetingbro_migrations WHERE version = 8").fetchone():
+                self._conn.execute("""CREATE TABLE lesson_exercises (
+                    id TEXT NOT NULL UNIQUE,
+                    report_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    request_id TEXT NOT NULL,
+                    exercise TEXT NOT NULL,
+                    PRIMARY KEY (report_id, revision, request_id),
+                    FOREIGN KEY (report_id, revision) REFERENCES report_revisions(report_id, revision) ON DELETE CASCADE
+                )""")
+                self._conn.execute("INSERT INTO meetingbro_migrations(version) VALUES (8)")
             self._conn.commit()
         except Exception:
             self._conn.rollback()
             raise
 
-    def insert_report_revision(self, report: ReportRevision) -> None:
+    def insert_report_revision(self, report: ReportRevision, summary_kind: SummaryKind | None = None) -> None:
         """Append a revision after checking that every cited segment belongs to the meeting."""
         if isinstance(report.document, SummaryReportV2):
             citations = report.document.cited_ids()
         else:
             citations = self._legacy_report_citations(report.document)
-        self._insert_report_with_citations(report, citations)
+        self._insert_report_with_citations(report, citations, summary_kind)
 
     @staticmethod
     def _legacy_report_citations(document):
@@ -172,7 +186,7 @@ class Storage:
         citations.update(document.executive_summary_source_segment_ids)
         return citations
 
-    def _insert_report_with_citations(self, report, citations):
+    def _insert_report_with_citations(self, report, citations, summary_kind):
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
@@ -194,6 +208,16 @@ class Storage:
                     (report.report_id, report.meeting_id, report.report_type, report.revision,
                      report.document.model_dump_json(), _iso(report.created_at)),
                 )
+                if summary_kind is not None:
+                    updated = self._conn.execute(
+                        """UPDATE meetings SET summary_kind = ?
+                           WHERE id = ? AND (summary_kind IS NULL OR summary_kind = ?)
+                           AND NOT EXISTS (SELECT 1 FROM final_summary_jobs
+                                           WHERE meeting_id = ? AND status IN ('queued', 'running'))""",
+                        (summary_kind, report.meeting_id, summary_kind, report.meeting_id),
+                    )
+                    if updated.rowcount != 1:
+                        raise ValueError("Summary type or job changed during generation")
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -205,9 +229,50 @@ class Storage:
                 "SELECT report_id, meeting_id, report_type, revision, document, created_at "
                 "FROM report_revisions WHERE meeting_id = ? ORDER BY report_id, revision", (meeting_id,)
             ).fetchall()
-        return [ReportRevision(report_id=r[0], meeting_id=r[1], report_type=r[2], revision=r[3],
-                               document=json.loads(r[4]),
-                               created_at=datetime.fromisoformat(r[5])) for r in rows]
+        return [self._report_revision(row) for row in rows]
+
+    @staticmethod
+    def _report_revision(row) -> ReportRevision:
+        return ReportRevision(report_id=row[0], meeting_id=row[1], report_type=row[2], revision=row[3],
+                              document=json.loads(row[4]), created_at=datetime.fromisoformat(row[5]))
+
+    def get_report_revision(self, meeting_id: str, report_id: str, revision: int) -> ReportRevision | None:
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT report_id, meeting_id, report_type, revision, document, created_at
+                   FROM report_revisions WHERE meeting_id = ? AND report_id = ? AND revision = ?""",
+                (meeting_id, report_id, revision),
+            ).fetchone()
+        return self._report_revision(row) if row is not None else None
+
+    def list_lesson_exercises(self, report_id: str, revision: int) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT exercise FROM lesson_exercises WHERE report_id = ? AND revision = ? ORDER BY rowid",
+                (report_id, revision),
+            ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def get_lesson_exercise(self, report_id: str, revision: int, request_id: str) -> dict | None:
+        with self._lock:
+            row = self._find_lesson_exercise(report_id, revision, request_id)
+        return json.loads(row[0]) if row is not None else None
+
+    def _find_lesson_exercise(self, report_id: str, revision: int, request_id: str):
+        return self._conn.execute(
+            "SELECT exercise FROM lesson_exercises WHERE report_id = ? AND revision = ? AND request_id = ?",
+            (report_id, revision, request_id),
+        ).fetchone()
+
+    def save_lesson_exercise(self, report_id: str, revision: int, request_id: str, exercise: dict) -> dict:
+        with self._lock, self._conn:
+            self._conn.execute(
+                """INSERT INTO lesson_exercises (id, report_id, revision, request_id, exercise)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(report_id, revision, request_id) DO NOTHING""",
+                (exercise["id"], report_id, revision, request_id, json.dumps(exercise, ensure_ascii=False)),
+            )
+            return json.loads(self._find_lesson_exercise(report_id, revision, request_id)[0])
 
     def _queue_final_summary(self, job_id: str, meeting_id: str, language: str, vocabulary: str | None) -> None:
         now = _iso(_utc_now())
@@ -266,14 +331,18 @@ class Storage:
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
-                row = self._conn.execute("SELECT id, meeting_id, language, vocabulary FROM final_summary_jobs WHERE status='queued' ORDER BY created_at, id LIMIT 1").fetchone()
+                row = self._conn.execute(
+                    """SELECT j.id, j.meeting_id, j.language, j.vocabulary, m.summary_kind
+                       FROM final_summary_jobs j JOIN meetings m ON j.meeting_id = m.id
+                       WHERE j.status='queued' ORDER BY j.created_at, j.id LIMIT 1"""
+                ).fetchone()
                 if row:
                     self._conn.execute("UPDATE final_summary_jobs SET status='running', attempts=attempts+1, updated_at=? WHERE id=?", (_iso(_utc_now()), row[0]))
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
-        return dict(zip(('id', 'meeting_id', 'language', 'vocabulary'), row)) if row else None
+        return dict(zip(('id', 'meeting_id', 'language', 'vocabulary', 'summary_kind'), row)) if row else None
 
     def has_queued_final_summary_job(self) -> bool:
         with self._lock:
@@ -323,24 +392,27 @@ class Storage:
         with self._lock:
             self._conn.close()
 
-    def create_meeting(self, meeting_id: str, preferred_summary_language: str = "en") -> None:
+    def create_meeting(self, meeting_id: str, preferred_summary_language: str = "en",
+                       summary_kind: SummaryKind | None = None) -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT INTO meetings (id, started_at, preferred_summary_language) VALUES (?, ?, ?) "
+                "INSERT INTO meetings (id, started_at, preferred_summary_language, summary_kind) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET started_at=excluded.started_at, ended_at=NULL, "
-                "preferred_summary_language=excluded.preferred_summary_language",
-                (meeting_id, _iso(_utc_now()), preferred_summary_language),
+                "preferred_summary_language=excluded.preferred_summary_language, "
+                "summary_kind=COALESCE(meetings.summary_kind, excluded.summary_kind)",
+                (meeting_id, _iso(_utc_now()), preferred_summary_language, summary_kind),
             )
             self._conn.commit()
 
-    def create_text_import(self, segments: list[TranscriptSegment], filename: str, language: str, job_id: str) -> None:
+    def create_text_import(self, segments: list[TranscriptSegment], filename: str, language: str, job_id: str,
+                           summary_kind: SummaryKind | None = None) -> None:
         meeting_id = segments[0].meeting_id
         imported_at = _iso(segments[0].created_at)
         with self._lock, self._conn:
             self._conn.execute(
-                """INSERT INTO meetings (id, started_at, ended_at, preferred_summary_language, source_filename)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (meeting_id, imported_at, imported_at, language, filename),
+                """INSERT INTO meetings (id, started_at, ended_at, preferred_summary_language, source_filename, summary_kind)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (meeting_id, imported_at, imported_at, language, filename, summary_kind),
             )
             for segment in segments:
                 self._insert_segment(segment)
@@ -365,7 +437,7 @@ class Storage:
     def get_meeting(self, meeting_id: str) -> Optional[dict[str, str | None]]:
         with self._lock:
             row = self._conn.execute(
-                "SELECT id, started_at, ended_at, preferred_summary_language, source_filename FROM meetings WHERE id = ?",
+                "SELECT id, started_at, ended_at, preferred_summary_language, source_filename, summary_kind FROM meetings WHERE id = ?",
                 (meeting_id,),
             ).fetchone()
         if row is None:
@@ -376,6 +448,7 @@ class Storage:
             "ended_at": row[2],
             "preferred_summary_language": row[3],
             "source_filename": row[4],
+            "summary_kind": row[5],
         }
 
     def list_meetings(self, limit: int = 100) -> list[dict[str, object]]:
@@ -401,7 +474,8 @@ class Storage:
                        AND json_extract(r.document, '$.generation_method') = 'llm'
                        AND trim(COALESCE(json_extract(r.document, '$.meta.title'), json_extract(r.document, '$.title'), '')) != ''
                      ORDER BY r.created_at DESC, r.revision DESC, r.rowid DESC LIMIT 1) AS report_title,
-                  m.source_filename
+                  m.source_filename,
+                  m.summary_kind
                 FROM meetings m
                 ORDER BY m.started_at DESC
                 LIMIT ?
@@ -418,6 +492,7 @@ class Storage:
                 "first_text": r[5],
                 "report_title": r[6],
                 "source_filename": r[7],
+                "summary_kind": r[8],
             }
             for r in rows
         ]

@@ -194,10 +194,11 @@ def test_missing_provider_is_reported_as_retryable_failure(tmp_path):
     asyncio.run(run())
 
 
-def test_job_api_redacts_vocabulary_and_retries_only_failed(tmp_path):
+def test_job_api_redacts_vocabulary_and_retries_only_failed(tmp_path, monkeypatch):
     import pytest
     from fastapi import HTTPException
     from meetingbro.main import app, get_final_summary_job, retry_final_summary_job
+    monkeypatch.setattr(app.state, 'report_locks', {}, raising=False)
 
     async def run():
         storage = Storage(tmp_path / 'api.sqlite')

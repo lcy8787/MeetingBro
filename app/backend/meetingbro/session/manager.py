@@ -24,6 +24,7 @@ from ..diarization.base import Diarizer
 from ..schemas import (
     ErrorPayload,
     LanguageCode,
+    SummaryKind,
     Note,
     SessionStatePayload,
     Speaker,
@@ -70,6 +71,7 @@ class SessionConfig:
     diarizer: Optional[Diarizer] = None
     forced_language: Optional[str] = None  # None => auto-detect
     summary_language: LanguageCode = "zh"
+    summary_kind: SummaryKind | None = None
     live_translation_language: Optional[LanguageCode] = None
     rolling_window_seconds: float = 180.0  # last ~3 minutes for rolling summary input
     rolling_interval_seconds: float = 60.0  # cadence target for rolling refresh
@@ -810,6 +812,7 @@ class SessionManager:
         self._cfg.storage.create_meeting(
             self._state.meeting_id,
             preferred_summary_language=self._cfg.summary_language,
+            summary_kind=self._cfg.summary_kind,
         )
         if self._cfg.inference_coordinator is not None:
             self._cfg.inference_coordinator.register(self)

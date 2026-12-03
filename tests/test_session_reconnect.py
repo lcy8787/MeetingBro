@@ -68,7 +68,7 @@ def test_reconnect_preserves_meeting_and_replays_snapshot_without_duplicate_even
         cfg = SessionConfig(audio_source=source, asr=ASR(), storage=storage,
             summarizer=HeuristicSummarizer(), translator=PassthroughTranslator(),
             pre_vad_enabled=False, fast_preview_enabled=False, asr_accumulation_seconds=0.5,
-            formal_incremental_commit=True, final_summary_enabled=False)
+            formal_incremental_commit=True, final_summary_enabled=False, summary_kind="lesson")
         manager = SessionManager(cfg)
         registry = SessionRegistry(grace_seconds=1)
         app.state.sessions, app.state.storage = registry, storage
@@ -89,6 +89,7 @@ def test_reconnect_preserves_meeting_and_replays_snapshot_without_duplicate_even
             sync = ws.messages[0]
             assert sync['type'] == 'session_sync'
             assert sync['payload']['state']['meeting_id'] == manager.meeting_id
+            assert storage.get_meeting(manager.meeting_id)['summary_kind'] == 'lesson'
             assert len(sync['payload']['segments']) == 2
             rival = Socket()
             await invoke(rival, token)

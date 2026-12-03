@@ -129,6 +129,9 @@ def test_duplicate_paid_requests_are_rejected_and_failure_persists_nothing(tmp_p
     from meetingbro.resources.coordinator import InferenceCoordinator
     db = Storage(tmp_path / 'duplicate.sqlite')
     seed(db)
+    db.queue_final_summary('job', 'm', 'en', None)
+    db.claim_final_summary_job()
+    db.fail_final_summary_job('job', 'previous failure')
     main.app.state.storage = db
     main.app.state.report_locks = {}
     main.app.state.inference_coordinator = InferenceCoordinator()
@@ -149,6 +152,10 @@ def test_duplicate_paid_requests_are_rejected_and_failure_persists_nothing(tmp_p
             with pytest.raises(HTTPException) as duplicate:
                 await main.generate_meeting_report('m')
             assert duplicate.value.status_code == 409
+            with pytest.raises(HTTPException) as retry:
+                await main.retry_final_summary_job('m')
+            assert retry.value.status_code == 409
+            assert db.get_final_summary_job('m')['status'] == 'failed'
         finally:
             release.set()
         with pytest.raises(HTTPException) as failed:
