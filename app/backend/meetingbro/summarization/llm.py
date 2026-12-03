@@ -5,7 +5,7 @@ import os
 from typing import Sequence
 
 from ..llm import OpenAICompatibleClient
-from ..llm.openai_compatible import extract_json_object
+from ..llm.openai_compatible import extract_json_object, lm_studio_selected_in_env
 from ..schemas import LanguageCode, TranscriptSegment
 from .base import Summarizer, SummaryKind
 
@@ -121,7 +121,7 @@ def _format_transcript(segments: Sequence[TranscriptSegment]) -> str:
 class LLMSummarizer(Summarizer):
     """LLM-backed summarizer.
 
-    Activated when a supported API key is present in the environment. For
+    Activated when a local model or supported API key is configured. For
     LongCat, set ``LONGCAT_API_KEY``; the default endpoint/model are:
     ``https://api.longcat.chat/openai`` and ``LongCat-Flash-Chat``.
 
@@ -137,6 +137,7 @@ class LLMSummarizer(Summarizer):
         self._anthropic_client = None
         self._openai_client = None
         self._compatible_client = OpenAICompatibleClient.from_env()
+        self._local_only = lm_studio_selected_in_env()
         # Set to the most recent provider error; None after a successful call. The SessionManager
         # reads this to surface a visible (deduped) warning to the UI.
         self.last_error: str | None = None
@@ -144,6 +145,8 @@ class LLMSummarizer(Summarizer):
     def _ensure_client(self):
         if self._compatible_client is not None:
             return "openai_compatible"
+        if self._local_only:
+            return None
         if self._anthropic_key and self._anthropic_client is None:
             try:
                 import anthropic  # type: ignore

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import urllib.error
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 from dataclasses import dataclass
 import logging
 import time
@@ -110,8 +111,100 @@ def _load_dotenv_if_present() -> None:
 
 
 def is_local_ollama_url(url: str) -> bool:
-    parsed = urlparse(url)
-    return parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"} and parsed.port == 11434
+    try:
+        parsed = urlsplit(url)
+        return (parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+                and parsed.port == 11434 and parsed.username is None and not parsed.query
+                and not parsed.fragment and parsed.path.rstrip("/") in {"", "/v1"})
+    except ValueError:
+        return False
+
+
+def lm_studio_base_url(url: str, *, allow_custom_port: bool = False) -> str | None:
+    """Normalize the local server URL to the OpenAI-compatible API root."""
+    try:
+        parsed = urlsplit(url.strip())
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+        or port is None
+        or not (port == 1234 or (allow_custom_port and port > 0))
+        or parsed.username is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path.rstrip("/") not in {"", "/v1"}
+    ):
+        return None
+    host = "127.0.0.1" if parsed.hostname == "localhost" else parsed.hostname
+    return f"http://{'[::1]' if host == '::1' else host}:{port}/v1"
+
+
+def uses_lm_studio(base_url: str, provider: str) -> bool:
+    return provider == "lmstudio" or lm_studio_base_url(base_url) is not None
+
+
+def lm_studio_selected_in_env() -> bool:
+    return uses_lm_studio(
+        os.environ.get("MEETINGBRO_LLM_BASE_URL", ""),
+        os.environ.get("MEETINGBRO_LLM_PROVIDER", "").strip(),
+    )
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_local_model(request: urllib.request.Request, *, timeout: float):
+    # Local providers must never forward a transcript or token off-device.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    return opener.open(request, timeout=timeout)
+
+
+_open_lm_studio = _open_local_model
+
+
+def _read_lm_studio_json(url: str, api_key: str, *, timeout: float):
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    with _open_lm_studio(urllib.request.Request(url, headers=headers), timeout=timeout) as response:
+        return json.load(response)
+
+
+def list_lm_studio_models(base_url: str, api_key: str) -> list[str]:
+    local_url = lm_studio_base_url(base_url, allow_custom_port=True)
+    if local_url is None:
+        raise ValueError("Enter a local LM Studio URL, such as http://127.0.0.1:1234/v1.")
+    try:
+        payload = _read_lm_studio_json(f"{local_url}/models", api_key, timeout=5)
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        raise ValueError("LM Studio returned an invalid model list.") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise ValueError("LM Studio returned an invalid model list.")
+    visible_ids = list(dict.fromkeys(
+        item["id"] for item in payload["data"]
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+    ))
+    if not visible_ids:
+        return visible_ids
+
+    # The compatibility API reports the IDs usable for inference. On newer
+    # versions, the native API also lets us exclude non-chat models.
+    try:
+        catalog = _read_lm_studio_json(f"{local_url.removesuffix('/v1')}/api/v1/models", api_key, timeout=2)
+        chat_ids = set()
+        for model in catalog["models"]:
+            if model["type"] == "llm":
+                chat_ids.add(model["key"])
+                chat_ids.update(model.get("variants", []))
+                chat_ids.update(instance["id"] for instance in model["loaded_instances"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return visible_ids
+    return [model_id for model_id in visible_ids if model_id in chat_ids]
 
 
 @dataclass(frozen=True)
@@ -123,6 +216,7 @@ class OpenAICompatibleConfig:
     max_output_tokens: int = 0  # 0 = provider-appropriate default
     max_attempts: int = 2  # one transient retry; output errors are never retried here
     retry_backoff_seconds: float = 0.5
+    provider: str = ""
 
 
 class OpenAICompatibleClient:
@@ -133,8 +227,9 @@ class OpenAICompatibleClient:
     workers need one complete result per snapshot.
     """
 
-    def __init__(self, config: OpenAICompatibleConfig) -> None:
+    def __init__(self, config: OpenAICompatibleConfig, *, open_request=None) -> None:
         self._cfg = config
+        self._open_request = open_request
 
     @classmethod
     def from_env(cls) -> "OpenAICompatibleClient | None":
@@ -150,32 +245,41 @@ class OpenAICompatibleClient:
         """
 
         _load_dotenv_if_present()
-        api_key = os.environ.get("MEETINGBRO_LLM_API_KEY") or os.environ.get(
-            "LONGCAT_API_KEY"
-        )
-        base_url = os.environ.get("MEETINGBRO_LLM_BASE_URL")
-        if not api_key and base_url and is_local_ollama_url(base_url):
-            api_key = "ollama"  # Ollama ignores this compatibility header.
-        if not api_key:
-            return None
-
-        base_url = os.environ.get("MEETINGBRO_LLM_BASE_URL")
-        if not base_url:
-            base_url = (
-                "https://api.longcat.chat/openai"
-                if os.environ.get("LONGCAT_API_KEY")
-                else "https://api.openai.com"
-            )
-
+        base_url = os.environ.get("MEETINGBRO_LLM_BASE_URL", "").strip()
+        provider = os.environ.get("MEETINGBRO_LLM_PROVIDER", "").strip()
+        api_key = os.environ.get("MEETINGBRO_LLM_API_KEY", "")
         model = os.environ.get("MEETINGBRO_LLM_MODEL")
-        if not model:
-            model = (
+        lm_studio = uses_lm_studio(base_url, provider)
+        if lm_studio:
+            api_key = api_key.strip()
+            base_url = lm_studio_base_url(base_url, allow_custom_port=True)
+            model = (model or "").strip()
+            if base_url is None or not model:
+                return None
+        else:
+            longcat_key = os.environ.get("LONGCAT_API_KEY")
+            api_key = api_key or longcat_key
+            if not api_key and base_url and is_local_ollama_url(base_url):
+                api_key = "ollama"  # Ollama ignores this compatibility header.
+            if not api_key:
+                return None
+            base_url = base_url or (
+                "https://api.longcat.chat/openai" if longcat_key else "https://api.openai.com"
+            )
+            model = model or (
                 "LongCat-Flash-Chat"
                 if "longcat.chat" in base_url
                 else os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
             )
 
-        timeout = float(os.environ.get("MEETINGBRO_LLM_TIMEOUT_SECONDS", "45"))
+        default_timeout = 180.0 if lm_studio else 45.0
+        try:
+            timeout = float(os.environ.get("MEETINGBRO_LLM_TIMEOUT_SECONDS", default_timeout))
+        except ValueError:
+            timeout = default_timeout
+        if not math.isfinite(timeout) or timeout <= 0:
+            timeout = default_timeout
+        timeout = min(600.0, max(1.0, timeout))
         try:
             max_output = max(0, int(os.environ.get("MEETINGBRO_LLM_MAX_OUTPUT_TOKENS", "0")))
         except ValueError:
@@ -197,6 +301,7 @@ class OpenAICompatibleClient:
                 max_output_tokens=max_output,
                 max_attempts=max_attempts,
                 retry_backoff_seconds=backoff,
+                provider=provider,
             )
         )
 
@@ -224,6 +329,11 @@ class OpenAICompatibleClient:
         single_attempt: bool = False,
     ) -> str:
         base_url = self._cfg.base_url.rstrip("/")
+        lm_studio = uses_lm_studio(base_url, self._cfg.provider)
+        if lm_studio:
+            base_url = lm_studio_base_url(base_url, allow_custom_port=True)
+            if base_url is None:
+                raise LLMResponseError("provider_error", "Enter a local LM Studio URL, such as http://127.0.0.1:1234/v1.")
         if base_url.endswith("/v1"):
             url = f"{base_url}/chat/completions"
         else:
@@ -242,7 +352,7 @@ class OpenAICompatibleClient:
         if urlparse(base_url).hostname == "openrouter.ai":
             # Reasoning models can otherwise spend the whole output allowance
             # thinking and return no answer. Keep room for the actual summary.
-            reasoning = _openrouter_reasoning(self._cfg.model)
+            reasoning = _openrouter_reasoning(self._cfg.model) if self._open_request is None else None
             if reasoning is not None:
                 body["reasoning"] = reasoning
             versioned_report = (response_schema or {}).get('properties', {}).get('schema_version', {}).get('const') == '2.0'
@@ -255,6 +365,10 @@ class OpenAICompatibleClient:
                     "name": "meeting_report", "strict": True, "schema": response_schema,
                 }}
                 body["provider"] = {"require_parameters": True}
+        elif expects_json and lm_studio:
+            body["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "meeting_report", "strict": True, "schema": response_schema,
+            }}
         elif expects_json:
             body["response_format"] = {"type": "json_object"}
 
@@ -297,20 +411,23 @@ class OpenAICompatibleClient:
                 raise
 
     def _post(self, url: str, body: dict[str, Any], *, expects_json: bool) -> str:
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self._cfg.api_key:
+            headers["Authorization"] = f"Bearer {self._cfg.api_key}"
         req = urllib.request.Request(
             url,
             data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self._cfg.api_key}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
+            headers=headers,
             method="POST",
         )
         start = time.time()
         _LOGGER.debug("LLM request start model=%s url=%s", self._cfg.model, url)
         try:
-            with urllib.request.urlopen(req, timeout=self._cfg.timeout_seconds) as resp:
+            open_request = self._open_request
+            if open_request is None:
+                open_request = (_open_lm_studio if uses_lm_studio(self._cfg.base_url, self._cfg.provider)
+                                else urllib.request.urlopen)
+            with open_request(req, timeout=self._cfg.timeout_seconds) as resp:
                 raw = resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             detail = self._error_body(exc)

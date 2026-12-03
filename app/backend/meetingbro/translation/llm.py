@@ -5,6 +5,7 @@ import os
 from typing import Optional
 
 from ..llm import OpenAICompatibleClient
+from ..llm.openai_compatible import lm_studio_selected_in_env
 from ..schemas import LanguageCode
 from .base import Translator
 from .passthrough import PassthroughTranslator
@@ -23,9 +24,9 @@ _SYSTEM_PROMPT = (
 class LLMTranslator(Translator):
     """LLM-backed translator supporting Chinese, English, and German.
 
-    Uses an OpenAI-compatible provider such as LongCat when ``LONGCAT_API_KEY``
-    or ``MEETINGBRO_LLM_API_KEY`` is present, or Anthropic/OpenAI SDKs when
-    their provider-specific keys are present. Falls back to
+    Uses a configured OpenAI-compatible provider such as LM Studio or LongCat,
+    or the Anthropic/OpenAI SDKs when their provider-specific keys are present.
+    Falls back to
     ``PassthroughTranslator`` otherwise, so the pipeline never breaks and the
     original transcript remains the source of truth regardless.
     """
@@ -37,6 +38,7 @@ class LLMTranslator(Translator):
         self._anthropic_client = None
         self._openai_client = None
         self._compatible_client = OpenAICompatibleClient.from_env()
+        self._local_only = lm_studio_selected_in_env()
         # Last provider error, mirroring LLMSummarizer.last_error so the session
         # manager can surface a silent translation fallback to the UI. None means
         # the most recent attempt succeeded (or no LLM call was attempted).
@@ -45,6 +47,8 @@ class LLMTranslator(Translator):
     def _ensure_client(self) -> Optional[str]:
         if self._compatible_client is not None:
             return "openai_compatible"
+        if self._local_only:
+            return None
         if self._anthropic_key and self._anthropic_client is None:
             try:
                 import anthropic  # type: ignore
