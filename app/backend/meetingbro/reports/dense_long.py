@@ -176,7 +176,7 @@ def render_html(report:dict[str,Any])->str:
         timeline=''
         if s.get('timeline'):
             timeline='<ol class="timeline">'+''.join(f'<li><span class="time">{esc(x.get("time"))}</span><span class="dot"></span><div><h3>{esc(x.get("title"))}</h3><p>{esc(x.get("body"))}</p></div></li>' for x in s['timeline'])+'</ol>'
-        body+=f'''<section id="{esc(s.get('id') or i)}" class="mod s{span}"><div class="kicker">{esc(s.get('kicker'))}</div><h2>{esc(s.get('title'))}</h2>{render_diagram(s.get('diagram'))}<p>{esc(s.get('lead'))}</p>{f'<div class="tiles">{tiles}</div>' if tiles else ''}{f'<ul>{bullets}</ul>' if bullets else ''}{table}{flow}{timeline}{f'<div class="callout">{esc(s.get("callout"))}</div>' if s.get('callout') else ''}{f'<p class="evidence">證據：{esc(" · ".join(map(str,s.get("evidence") or [])))}</p>' if s.get('evidence') else ''}</section>'''
+        body+=f'''<section id="{esc(s.get('id') or i)}" class="mod s{span}"><div class="kicker">{esc(s.get('kicker'))}</div><h2>{esc(s.get('title'))}</h2>{render_diagram(s.get('diagram'))}<p>{esc(s.get('lead'))}</p>{f'<pre><code>{esc(s.get(chr(99)+chr(111)+chr(100)+chr(101)))}</code></pre>' if s.get('code') else ''}{f'<div class="tiles">{tiles}</div>' if tiles else ''}{f'<ul>{bullets}</ul>' if bullets else ''}{table}{flow}{timeline}{f'<div class="callout">{esc(s.get("callout"))}</div>' if s.get('callout') else ''}{f'<p class="evidence">證據：{esc(" · ".join(map(str,s.get("evidence") or [])))}</p>' if s.get('evidence') else ''}</section>'''
     caveats=''.join(f'<li>{esc(c)}</li>' for c in report.get('caveats') or [])
     if caveats:
         body+=f'<section class="mod s12"><div class="kicker">CAVEATS</div><h2>不確定與核對位</h2><ul>{caveats}</ul></section>'
@@ -189,7 +189,7 @@ def generate_report(transcript:str, *, title:str='會議密集長報告', use_ll
         report=call_openrouter(transcript,model=model)
     else:
         report=offline_report(transcript,title=title)
-    return report, render_html(report)
+    return plan_components(report), render_html(plan_components(report))
 
 def write_report(transcript_path:str|Path, out_html:str|Path, *, title:str='會議密集長報告', use_llm:bool=True, model:str|None=None) -> Path:
     text=Path(transcript_path).read_text(encoding='utf-8')
@@ -246,6 +246,67 @@ def generate_long_report(transcript: str, *, title: str='會議密集長報告',
     for i,chunk in enumerate(chunks,1):
         part,_=generate_report(chunk,title=f'{title}（第 {i}/{len(chunks)} 部分）',use_llm=use_llm,model=model)
         parts.append(part)
-    report=merge_reports(parts,title=title)
+    report=plan_components(merge_reports(parts,title=title))
     report.setdefault('caveats',[]).append(f'逐字稿共分 {len(chunks)} 段處理，避免長文本截斷；段與段之間保留 overlap。')
     return report, render_html(report)
+
+# --- Component planner -------------------------------------------------------
+# The model extracts facts; code decides which visual component fits.
+# Rules are deterministic and testable. LLM may suggest content_type, but
+# validation decides whether a diagram is safe to render.
+
+COMPONENT_RULES = [
+    ('code_block', ['code','function','class','for loop','while loop','if statement','switch','array','pointer','reference','variable','程式','函數','迴圈','陣列','指標','變數']),
+    ('loop_trace', ['for loop','while loop','iteration','loop','迴圈','逐圈']),
+    ('branch_flow', ['if statement','switch','condition','branch','條件','分支']),
+    ('memory_diagram', ['array','vector','pointer','memory','address','陣列','指標','記憶體','地址']),
+    ('relation_graph', ['class','inheritance','polymorphism','relationship','繼承','多型','關係']),
+    ('timeline', ['timeline','schedule','deadline','時間線','排程','截止']),
+    ('decision_table', ['decision','decided','action item','owner','決策','決定','待辦','負責']),
+    ('bar_chart', ['percent','%','price','cost','performance','價格','成本','性能','百分比']),
+]
+
+def classify_section(section: dict[str,Any]) -> list[str]:
+    text=' '.join(str(section.get(k) or '') for k in ('kicker','title','lead')).lower()
+    text+=' '+' '.join(map(str,section.get('bullets') or [])).lower()
+    found=[]
+    for component,keywords in COMPONENT_RULES:
+        if any(k.lower() in text for k in keywords):
+            found.append(component)
+    # Every section needs at least one non-bullet component.
+    if not found:
+        found.append('tiles' if section.get('tiles') else 'callout')
+    return found
+
+def plan_components(report: dict[str,Any]) -> dict[str,Any]:
+    """Attach component plan and synthesise safe diagram specs where possible."""
+    for section in report.get('sections') or []:
+        components=classify_section(section)
+        section['components']=components
+        if 'code_block' in components and not section.get('code'):
+            section['code']=infer_code_example(section)
+        if 'loop_trace' in components and not section.get('diagram'):
+            section['diagram']={'type':'loop','title':section.get('title') or 'Loop trace','items':[
+                {'label':'i=0','note':'初始化'},{'label':'i=1','note':'更新'},{'label':'i=2','note':'更新'},{'label':'stop','note':'條件不成立'}]}
+        if 'memory_diagram' in components and not section.get('diagram'):
+            section['diagram']={'type':'flow','title':'記憶體 / 資料佈局','items':[
+                {'label':'[0]','note':'第一格'},{'label':'[1]','note':'第二格'},{'label':'[2]','note':'第三格'},{'label':'[n-1]','note':'最後一格'}]}
+        if 'branch_flow' in components and not section.get('flow'):
+            section['flow']=[{'title':'條件','body':'判斷真假'},{'title':'True','body':'執行分支 A'},{'title':'False','body':'執行分支 B'}]
+        if 'decision_table' in components and not section.get('table'):
+            section['table']={'headers':['項目','結論','負責 / 時間'],'rows':[[section.get('title') or '事項','待確認','待確認']]}
+    return report
+
+def infer_code_example(section: dict[str,Any]) -> str:
+    text=(str(section.get('title') or '')+' '+str(section.get('lead') or '')).lower()
+    if 'for' in text or '迴圈' in text:
+        return 'for (int i = 0; i < 3; ++i) {\n    cout << i << "\\n";\n}\n// i: 0 -> 1 -> 2 -> stop'
+    if 'array' in text or '陣列' in text:
+        return 'int scores[] = {80, 90, 100};\nfor (int i = 0; i < 3; ++i) {\n    cout << scores[i] << "\\n";\n}'
+    if 'pointer' in text or '指標' in text:
+        return 'int x = 42;\nint* p = &x;\ncout << *p;  // 42'
+    if 'class' in text or '物件' in text:
+        return 'class User {\npublic:\n    string name;\n    void greet() { cout << name; }\n};'
+    if 'if' in text or '條件' in text:
+        return 'if (score >= 60) {\n    cout << "pass";\n} else {\n    cout << "retry";\n}'
+    return '// Code example extracted from transcript context\n// See evidence timestamp for original explanation.'

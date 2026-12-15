@@ -35,3 +35,20 @@ def test_xss_escaped():
     html=render_html({'title':'<script>alert(1)</script>','hero':'x','sections':[{'id':'a','title':'<b>x</b>','lead':'<img src=x onerror=alert(1)>'}]})
     assert '<script>alert' not in html
     assert '&lt;script&gt;' in html
+
+def test_component_planner_picks_code_and_loop():
+    from meetingbro.reports.dense_long import plan_components, render_html
+    report={'title':'T','hero':'H','sections':[{'id':'loop','title':'for loop 迴圈','lead':'講 for loop 點逐圈執行','bullets':['初始化','條件','更新']}]}
+    planned=plan_components(report)
+    assert 'code_block' in planned['sections'][0]['components']
+    assert 'loop_trace' in planned['sections'][0]['components']
+    html=render_html(planned)
+    assert '<pre><code>' in html
+    assert '<svg' in html
+
+def test_component_planner_decision_table():
+    from meetingbro.reports.dense_long import plan_components
+    report={'sections':[{'title':'決策與待辦','lead':'決定下星期上線，負責人係阿明'}]}
+    planned=plan_components(report)
+    assert 'decision_table' in planned['sections'][0]['components']
+    assert planned['sections'][0]['table']['headers']
