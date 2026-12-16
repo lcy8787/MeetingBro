@@ -30,6 +30,9 @@ SCHEMA_HINT = {
         "id": "slug", "kicker": "01 · TOPIC", "title": "string", "span": 12,
         "lead": "detailed paragraph, not a teaser",
         "bullets": ["detailed points"],
+        "code": "optional code block with comments",
+        "stats": [{"label":"metric","value":"45","note":"unit/context"}],
+        "checklist": ["actionable check"],
         "tiles": [{"title": "string", "body": "string"}],
         "table": {"headers": ["..."], "rows": [["..."]]},
         "flow": [{"title": "step", "body": "detail"}],
@@ -41,21 +44,24 @@ SCHEMA_HINT = {
     "caveats": ["uncertainty, ASR errors, missing context"]
 }
 
-PROMPT = """You are MeetingBro's dense long-form report editor.
+PROMPT = """You are MeetingBro's dense long-form report editor, modelled on a high-density interactive HTML meeting report.
 Return ONLY JSON matching this shape:
 {schema}
 
-Rules:
+Hard requirements:
 - Write Traditional Chinese unless transcript is clearly another language.
-- This is NOT a short summary. Produce a long, scrollable, information-dense report.
-- Aim for 10-18 sections for a long transcript; fewer only if transcript is short.
-- Every section must explain: what happened, why it matters, details, examples, risks/caveats.
+- This is NOT a short summary and NOT point-form notes. Produce a long, scrollable, information-dense report like a product keynote deep-dive.
+- For a long transcript aim for 14-22 sections; for a short transcript at least 8 sections if material allows. Never compress a long talk into a few generic sections.
+- Every section lead must be a detailed paragraph (at least 120 Chinese characters when material allows) explaining what happened, why it matters, mechanism/details, example, and risk/caveat.
+- Every section must contain at least TWO non-bullet elements chosen from: code, stats, tiles, table, flow, timeline, diagram, checklist, callout. Bullets alone are forbidden.
+- Diversify elements across the report: use code blocks for programming, loop/function diagrams for maths/code, tables for comparisons/decisions, flow for processes/causality, timeline for sequence, stats/bars for numbers, tiles for parallel concepts, checklist for actions, callout for warnings/judgement.
+- If content mentions code, loops, arrays, classes, pointers, APIs or algorithms, include a concrete code block with comments.
+- If content mentions prices, performance, percentages, durations or quantities, include stats and/or bars diagram with exact values from transcript.
+- If content mentions choices, trade-offs, old vs new, pros/cons, include a comparison table.
+- If content mentions steps, pipeline, architecture or causality, include flow or relation diagram.
 - Do not invent numbers, dates, prices, names or decisions. Mark uncertainty in caveats.
-- Use tables for comparisons, flow for processes, timeline for sequence.
-- Use diagram type bars only when numeric comparison exists.
-- Use diagram type loop/function/relation when explaining maths, code, systems or causality.
-- Keep evidence timestamps when available.
-- No raw HTML. No markdown fences.
+- Keep evidence timestamps when available; every section should cite at least one timestamp or speaker reference if present.
+- No raw HTML. No markdown fences. JSON only.
 """
 
 @dataclass
@@ -154,7 +160,7 @@ def render_diagram(d:dict|None)->str:
     return svg_flow(d)
 
 CSS='''
-*{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#172033;font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.6}main{max-width:1240px;margin:auto;padding:18px}.hero{background:linear-gradient(135deg,#111827,#1e3a8a);color:#fff;border-radius:24px;padding:32px}.eyebrow{font-size:12px;letter-spacing:.16em;color:#93c5fd;font-weight:800}h1{font-size:clamp(34px,5vw,58px);line-height:1.1;margin:10px 0}.lead{color:#dbeafe;font-size:18px}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{background:#ffffff1c;border:1px solid #ffffff33;border-radius:999px;padding:6px 11px;font-size:13px}.nav{position:sticky;top:0;z-index:5;display:flex;gap:8px;overflow:auto;padding:12px 0;background:#eef1f5}.nav a{white-space:nowrap;text-decoration:none;background:#fff;border:1px solid #dbe2ea;color:#1d4ed8;padding:7px 12px;border-radius:999px;font-size:13px;font-weight:700}.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px}.mod{background:#fff;border:1px solid #dbe2ea;border-radius:18px;padding:22px;min-width:0}.s12{grid-column:span 12}.s8{grid-column:span 8}.s7{grid-column:span 7}.s6{grid-column:span 6}.s5{grid-column:span 5}.s4{grid-column:span 4}.kicker{font-size:12px;font-weight:800;letter-spacing:.12em;color:#2563eb}h2{margin:4px 0 14px;font-size:25px}.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.tile{padding:14px;border-radius:14px;background:#f8fafc;border:1px solid #e2e8f0}.tile b{color:#1d4ed8}table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:11px;border-bottom:1px solid #e2e8f0;text-align:left;vertical-align:top}th{background:#eff6ff;color:#1e40af}.flow{display:flex;gap:10px;align-items:stretch}.box{flex:1;background:#f8fafc;border:1px solid #dbe2ea;border-radius:14px;padding:14px;text-align:center}.arr{align-self:center;color:#2563eb;font-size:24px;font-weight:900}.timeline{list-style:none;margin:0;padding:0}.timeline li{display:grid;grid-template-columns:92px 24px 1fr;gap:10px;position:relative;padding-bottom:18px}.timeline li:before{content:"";position:absolute;left:103px;top:24px;bottom:0;width:2px;background:#cbd5e1}.dot{width:18px;height:18px;border-radius:50%;background:#2563eb;border:4px solid #dbeafe;z-index:1}.time{font-weight:800;color:#2563eb}.callout{border-left:5px solid #f59e0b;background:#fff7ed;padding:14px;border-radius:0 14px 14px 0}.evidence{font-size:13px;color:#64748b}svg{width:100%;height:auto;display:block}footer{color:#64748b;font-size:13px;padding:24px 4px}@media(max-width:850px){.s8,.s7,.s6,.s5,.s4{grid-column:span 12}.tiles{grid-template-columns:1fr}.flow{flex-direction:column}.arr{transform:rotate(90deg)}table{display:block;overflow:auto}}
+*{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#172033;font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.6}main{max-width:1240px;margin:auto;padding:18px}.hero{background:linear-gradient(135deg,#111827,#1e3a8a);color:#fff;border-radius:24px;padding:32px}.eyebrow{font-size:12px;letter-spacing:.16em;color:#93c5fd;font-weight:800}h1{font-size:clamp(34px,5vw,58px);line-height:1.1;margin:10px 0}.lead{color:#dbeafe;font-size:18px}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{background:#ffffff1c;border:1px solid #ffffff33;border-radius:999px;padding:6px 11px;font-size:13px}.nav{position:sticky;top:0;z-index:5;display:flex;gap:8px;overflow:auto;padding:12px 0;background:#eef1f5}.nav a{white-space:nowrap;text-decoration:none;background:#fff;border:1px solid #dbe2ea;color:#1d4ed8;padding:7px 12px;border-radius:999px;font-size:13px;font-weight:700}.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px;grid-auto-flow:dense;align-items:start}.mod{background:#fff;border:1px solid #dbe2ea;border-radius:18px;padding:22px;min-width:0}.s12{grid-column:span 12}.s8{grid-column:span 8}.s7{grid-column:span 7}.s6{grid-column:span 6}.s5{grid-column:span 5}.s4{grid-column:span 4}.kicker{font-size:12px;font-weight:800;letter-spacing:.12em;color:#2563eb}h2{margin:4px 0 14px;font-size:25px}.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.tile{padding:14px;border-radius:14px;background:#f8fafc;border:1px solid #e2e8f0}.tile b{color:#1d4ed8}table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:11px;border-bottom:1px solid #e2e8f0;text-align:left;vertical-align:top}th{background:#eff6ff;color:#1e40af}.flow{display:flex;gap:10px;align-items:stretch}.box{flex:1;background:#f8fafc;border:1px solid #dbe2ea;border-radius:14px;padding:14px;text-align:center}.arr{align-self:center;color:#2563eb;font-size:24px;font-weight:900}.timeline{list-style:none;margin:0;padding:0}.timeline li{display:grid;grid-template-columns:92px 24px 1fr;gap:10px;position:relative;padding-bottom:18px}.timeline li:before{content:"";position:absolute;left:103px;top:24px;bottom:0;width:2px;background:#cbd5e1}.dot{width:18px;height:18px;border-radius:50%;background:#2563eb;border:4px solid #dbeafe;z-index:1}.time{font-weight:800;color:#2563eb}.callout{border-left:5px solid #f59e0b;background:#fff7ed;padding:14px;border-radius:0 14px 14px 0}.evidence{font-size:13px;color:#64748b}svg{width:100%;height:auto;display:block}footer{color:#64748b;font-size:13px;padding:24px 4px}pre{background:#0f172a;color:#e2e8f0;border-radius:14px;padding:16px;overflow:auto;line-height:1.55}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}.stat{background:#eff6ff;border-radius:14px;padding:14px}.stat b{display:block;font-size:28px;color:#1d4ed8}.check{list-style:none;padding:0}.check li{padding:8px 0;border-bottom:1px dashed #cbd5e1}.check li:before{content:'☐ ';color:#2563eb;font-weight:900}@media(max-width:850px){main{padding:10px}.hero{padding:22px}.mod{padding:16px}.s8,.s7,.s6,.s5,.s4{grid-column:span 12}.tiles{grid-template-columns:1fr 1fr}.stats{grid-template-columns:1fr 1fr}.flow{flex-direction:column}.arr{transform:rotate(90deg)}table{display:block;overflow:auto}svg{max-height:320px}}@media(max-width:520px){.tiles{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}h2{font-size:22px}}
 '''
 
 def render_html(report:dict[str,Any])->str:
@@ -162,7 +168,9 @@ def render_html(report:dict[str,Any])->str:
     nav=''.join(f'<a href="#{esc(s.get("id") or i)}">{esc(s.get("title"))}</a>' for i,s in enumerate(sections))
     body=''
     for i,s in enumerate(sections):
-        span=int(s.get('span') or 12); span=span if span in {4,5,6,7,8,12} else 12
+        span=int(s.get('span') or 12); span=6 if span<12 else 12
+        stats=''.join(f'<div class="stat"><span>{esc(t.get("label"))}</span><b>{esc(t.get("value"))}</b><small>{esc(t.get("note"))}</small></div>' for t in s.get('stats') or [])
+        checklist=''.join(f'<li>{esc(c)}</li>' for c in s.get('checklist') or [])
         tiles=''.join(f'<div class="tile"><b>{esc(t.get("title"))}</b><p>{esc(t.get("body"))}</p></div>' for t in s.get('tiles') or [])
         bullets=''.join(f'<li>{esc(b)}</li>' for b in s.get('bullets') or [])
         table=''
@@ -176,7 +184,7 @@ def render_html(report:dict[str,Any])->str:
         timeline=''
         if s.get('timeline'):
             timeline='<ol class="timeline">'+''.join(f'<li><span class="time">{esc(x.get("time"))}</span><span class="dot"></span><div><h3>{esc(x.get("title"))}</h3><p>{esc(x.get("body"))}</p></div></li>' for x in s['timeline'])+'</ol>'
-        body+=f'''<section id="{esc(s.get('id') or i)}" class="mod s{span}"><div class="kicker">{esc(s.get('kicker'))}</div><h2>{esc(s.get('title'))}</h2>{render_diagram(s.get('diagram'))}<p>{esc(s.get('lead'))}</p>{f'<pre><code>{esc(s.get(chr(99)+chr(111)+chr(100)+chr(101)))}</code></pre>' if s.get('code') else ''}{f'<div class="tiles">{tiles}</div>' if tiles else ''}{f'<ul>{bullets}</ul>' if bullets else ''}{table}{flow}{timeline}{f'<div class="callout">{esc(s.get("callout"))}</div>' if s.get('callout') else ''}{f'<p class="evidence">證據：{esc(" · ".join(map(str,s.get("evidence") or [])))}</p>' if s.get('evidence') else ''}</section>'''
+        body+=f'''<section id="{esc(s.get('id') or i)}" class="mod s{span}"><div class="kicker">{esc(s.get('kicker'))}</div><h2>{esc(s.get('title'))}</h2>{render_diagram(s.get('diagram'))}<p>{esc(s.get('lead'))}</p>{f'<pre><code>{esc(s.get(chr(99)+chr(111)+chr(100)+chr(101)))}</code></pre>' if s.get('code') else ''}{f'<div class="stats">{stats}</div>' if stats else ''}{f'<div class="tiles">{tiles}</div>' if tiles else ''}{f'<ul class="check">{checklist}</ul>' if checklist else ''}{f'<ul>{bullets}</ul>' if bullets else ''}{table}{flow}{timeline}{f'<div class="callout">{esc(s.get("callout"))}</div>' if s.get('callout') else ''}{f'<p class="evidence">證據：{esc(" · ".join(map(str,s.get("evidence") or [])))}</p>' if s.get('evidence') else ''}</section>'''
     caveats=''.join(f'<li>{esc(c)}</li>' for c in report.get('caveats') or [])
     if caveats:
         body+=f'<section class="mod s12"><div class="kicker">CAVEATS</div><h2>不確定與核對位</h2><ul>{caveats}</ul></section>'

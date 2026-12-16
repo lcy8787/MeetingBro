@@ -52,3 +52,14 @@ def test_component_planner_decision_table():
     planned=plan_components(report)
     assert 'decision_table' in planned['sections'][0]['components']
     assert planned['sections'][0]['table']['headers']
+
+def test_prompt_requires_diverse_elements():
+    from meetingbro.reports.dense_long import PROMPT
+    assert 'Bullets alone are forbidden' in PROMPT
+    assert 'code blocks' in PROMPT
+    assert '14-22 sections' in PROMPT
+
+def test_render_stats_checklist_code():
+    html=render_html({'title':'T','hero':'H','sections':[{'id':'x','title':'X','lead':'詳細段落','code':'for(int i=0;i<3;i++){}','stats':[{'label':'電池','value':'45','note':'小時'}],'checklist':['檢查時間戳']}]})
+    assert '<pre><code>' in html
+    assert '45' in html and '檢查時間戳' in html
