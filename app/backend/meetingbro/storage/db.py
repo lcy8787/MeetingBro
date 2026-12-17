@@ -152,17 +152,8 @@ class Storage:
             if not self._conn.execute("SELECT 1 FROM meetingbro_migrations WHERE version = 7").fetchone():
                 self._conn.execute("ALTER TABLE meetings ADD COLUMN summary_kind TEXT CHECK(summary_kind IN ('meeting', 'lesson'))")
                 self._conn.execute("INSERT INTO meetingbro_migrations(version) VALUES (7)")
-            if not self._conn.execute("SELECT 1 FROM meetingbro_migrations WHERE version = 8").fetchone():
-                self._conn.execute("""CREATE TABLE lesson_exercises (
-                    id TEXT NOT NULL UNIQUE,
-                    report_id TEXT NOT NULL,
-                    revision INTEGER NOT NULL,
-                    request_id TEXT NOT NULL,
-                    exercise TEXT NOT NULL,
-                    PRIMARY KEY (report_id, revision, request_id),
-                    FOREIGN KEY (report_id, revision) REFERENCES report_revisions(report_id, revision) ON DELETE CASCADE
-                )""")
-                self._conn.execute("INSERT INTO meetingbro_migrations(version) VALUES (8)")
+            # Migration 8 belonged to the retired practice feature. Existing
+            # databases retain their old rows, new databases need no table.
             self._conn.commit()
         except Exception:
             self._conn.rollback()
@@ -244,35 +235,6 @@ class Storage:
                 (meeting_id, report_id, revision),
             ).fetchone()
         return self._report_revision(row) if row is not None else None
-
-    def list_lesson_exercises(self, report_id: str, revision: int) -> list[dict]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT exercise FROM lesson_exercises WHERE report_id = ? AND revision = ? ORDER BY rowid",
-                (report_id, revision),
-            ).fetchall()
-        return [json.loads(row[0]) for row in rows]
-
-    def get_lesson_exercise(self, report_id: str, revision: int, request_id: str) -> dict | None:
-        with self._lock:
-            row = self._find_lesson_exercise(report_id, revision, request_id)
-        return json.loads(row[0]) if row is not None else None
-
-    def _find_lesson_exercise(self, report_id: str, revision: int, request_id: str):
-        return self._conn.execute(
-            "SELECT exercise FROM lesson_exercises WHERE report_id = ? AND revision = ? AND request_id = ?",
-            (report_id, revision, request_id),
-        ).fetchone()
-
-    def save_lesson_exercise(self, report_id: str, revision: int, request_id: str, exercise: dict) -> dict:
-        with self._lock, self._conn:
-            self._conn.execute(
-                """INSERT INTO lesson_exercises (id, report_id, revision, request_id, exercise)
-                   VALUES (?, ?, ?, ?, ?)
-                   ON CONFLICT(report_id, revision, request_id) DO NOTHING""",
-                (exercise["id"], report_id, revision, request_id, json.dumps(exercise, ensure_ascii=False)),
-            )
-            return json.loads(self._find_lesson_exercise(report_id, revision, request_id)[0])
 
     def _queue_final_summary(self, job_id: str, meeting_id: str, language: str, vocabulary: str | None) -> None:
         now = _iso(_utc_now())
@@ -372,6 +334,9 @@ class Storage:
                     self._conn.execute("INSERT INTO report_revisions VALUES (?, ?, ?, ?, ?, ?)",
                         (report.report_id, report.meeting_id, report.report_type, report.revision,
                          report.document.model_dump_json(), _iso(report.created_at)))
+                    if isinstance(report.document, SummaryReportV2) and report.document.summary_kind:
+                        self._conn.execute("UPDATE meetings SET summary_kind=? WHERE id=? AND summary_kind IS NULL",
+                                           (report.document.summary_kind, report.meeting_id))
                 for snap in snapshots:
                     if snap.meeting_id != row[0]:
                         raise ValueError("Snapshot does not belong to this job")

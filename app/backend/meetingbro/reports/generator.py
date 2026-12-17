@@ -580,7 +580,7 @@ def _deduplicate(doc: ReportDocument, metadata: dict[str, TranscriptSegment]) ->
 
 def generate_report(segments: Sequence[TranscriptSegment], *, language: LanguageCode,
                     client: ChatClient | None = None, max_model_calls: int | None = None,
-                    summary_kind: Literal['meeting', 'lesson'] | None = None) -> ReportDocument | SummaryReportV2:
+                    summary_kind: Literal['meeting', 'lesson'] | None = None, progress=None) -> ReportDocument | SummaryReportV2:
     if summary_kind is not None:
         if summary_kind not in ('meeting', 'lesson'):
             raise ValueError('Unknown summary kind')
@@ -589,7 +589,7 @@ def generate_report(segments: Sequence[TranscriptSegment], *, language: Language
         return generate_summary(segments, language=language, language_name=_LANGUAGES[language],
                                 client=client, summary_kind=summary_kind, max_model_calls=max_model_calls,
                                 validate_text=_validate_text, coverage_notice=_coverage_notice,
-                                error_class=ReportGenerationError)
+                                error_class=ReportGenerationError, progress=progress)
     chunks = _chunks(segments)
     if not chunks:
         raise ValueError('No transcript available for report generation')

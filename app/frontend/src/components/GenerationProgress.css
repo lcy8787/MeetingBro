@@ -1,0 +1,9 @@
+.mb-progress { padding:16px 18px; border-radius:13px; background:#192b24; border:1px solid #304c40; color:#edf6f0; margin:12px 0 18px }
+.mb-scroll > .mb-progress { position:sticky; top:0; z-index:1; box-shadow:0 3px 10px #0002 }
+.mb-progress > div:first-child { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; font-size:14px; font-variant-numeric:tabular-nums }
+.mb-progress strong { margin-right:auto; font-weight:600 }
+.mb-progress span { color:#b4c8bc; font-size:13px }
+.mb-progress b { color:#7ce5c2; font-size:17px }
+.mb-progress [role=progressbar] { background:#334b41; height:7px; border-radius:5px; overflow:hidden; margin-top:12px }
+.mb-progress i { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,#28c7a2,#83ebcd) }
+@media (prefers-reduced-motion:no-preference) { .mb-progress i { transition:width .5s ease-out } }

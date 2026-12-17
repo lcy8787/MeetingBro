@@ -1,0 +1,24 @@
+.mb-select { display:inline-grid; vertical-align:middle; width:100%; min-width:0; max-width:100%; text-align:left }
+.mb-select > button[role=combobox], .mb-options [role=option] {
+  font: 500 14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang HK",sans-serif;
+  display:flex; align-items:center; justify-content:space-between; gap:14px; text-align:left;
+  min-width:0; min-height:38px; padding:9px 12px; border-radius:9px; cursor:pointer;
+}
+.mb-select > button[role=combobox] { background:#1d2a24; color:#ecf5f0; border:1px solid #40534a; box-shadow:0 1px 2px #0002 }
+.mb-select > button[role=combobox] span { text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+.mb-select > button[role=combobox]:is(:hover,[aria-expanded=true]):enabled { border-color:#5acba8; background:#20342b }
+.mb-select > button[role=combobox]:disabled, .mb-options [aria-disabled=true] { opacity:.56; cursor:default }
+.mb-select svg { flex:none; stroke:#89dfc2; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; fill:none }
+.mb-select [aria-expanded=true] svg { transform:rotate(180deg) }
+.mb-options:not(:popover-open) { display:none }
+.mb-options:popover-open {
+  box-sizing:border-box; position:fixed; inset:auto; margin:0; padding:5px; overflow:auto; scrollbar-width:thin;
+  border:1px solid #42584e; border-radius:13px; background:#17231e; box-shadow:0 12px 36px #0006,0 2px 6px #0002;
+  overscroll-behavior:contain; color:#eaf3ef;
+}
+.mb-options [role=option] { border-radius:7px; overflow-wrap:anywhere; margin:1px 0 }
+.mb-options [role=option][aria-selected=true] { background:#234639; color:#96f1d0 }
+.mb-options [role=option][data-active=true] { outline:1px solid #66c6a8; outline-offset:-1px }
+.mb-options [role=option][aria-disabled=false]:hover { background:#30463d }
+.mb-versions { display:flex; flex-wrap:wrap; gap:10px; align-items:center; font-size:13px; margin-bottom:14px }
+.mb-versions .mb-select, .meeting-tools .mb-select { width:min(100%, 325px) }

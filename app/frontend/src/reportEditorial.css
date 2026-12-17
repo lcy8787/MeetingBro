@@ -51,9 +51,3 @@
 .report-view .report-grid--step_flow > .report-block + .report-block::before { content:"↓"; color:var(--report-muted); }
 @container report (max-width:50rem) { .report-view .report-grid,.report-view .report-items { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @container report (max-width:32rem) { .report-view .report-grid,.report-view .report-items { grid-template-columns:1fr; } }
-.lesson-practice { margin-block: 1rem; padding: 1rem; border: 1px solid currentColor; border-radius: .75rem; }
-.lesson-practice h3 { margin-top: 0; }
-.lesson-practice select { max-width: 100%; margin-inline-end: .75rem; }
-.lesson-exercise { margin-block-start: 1.25rem; border: 0; padding: 0; }
-.lesson-exercise legend { font-weight: 600; margin-block-end: .5rem; }
-.lesson-exercise label { display: block; padding-block: .25rem; }

@@ -114,7 +114,7 @@ const TEXT_IMPORT_ERRORS: Record<string, string> = {
   invalid_text_file_content: "Could not read the file. Save it as UTF-8 or UTF-16 with a byte order mark and try again.",
 };
 
-export async function importTextFile(file: File, language: LanguageCode, summaryKind?: SummaryKind): Promise<MeetingListItem> {
+export async function importTextFile(file: File, language: LanguageCode): Promise<MeetingListItem> {
   if (!/\.(txt|md)$/i.test(file.name)) throw new Error(TEXT_IMPORT_ERRORS.invalid_text_file_type);
   if (file.size > MAX_TEXT_FILE_BYTES) throw new Error(TEXT_IMPORT_ERRORS.text_file_too_large);
 
@@ -133,7 +133,7 @@ export async function importTextFile(file: File, language: LanguageCode, summary
   const res = await backendRequest(`/imports/text`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ filename: file.name, text, language, summary_kind: summaryKind }),
+    body: JSON.stringify({ filename: file.name, text, language }),
   }).catch(() => { throw new Error(failed); });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
@@ -189,13 +189,13 @@ const SUMMARY_ERRORS: Record<string, string> = {
   incomplete_response: "The model did not finish its answer. No summary was published; please generate again.",
   refusal: "The model declined to generate a summary. No summary was published.",
   report_call_budget: "The summary stopped at its safe model-call limit. No partial report was published.",
-  invalid_report_speaker: "The model used an unidentified speaker. No summary was published; please generate again.",
-  invalid_report_json: "The model returned invalid JSON. No summary was published; please generate again.",
-  invalid_report_structure: "The model returned an invalid report structure. No summary was published; please generate again.",
-  invalid_report_component_data: "The model placed data in an incompatible component. No summary was published; retry to generate again.",
-  invalid_report_sources: "The model cited missing or unknown transcript sources. No summary was published; retry to generate again.",
-  unsupported_report_claim: "The model included a quantity absent from its cited transcript. No summary was published; retry to generate again.",
-  invalid_report_evidence: "The model's evidence does not match the cited transcript. No summary was published; retry to generate again.",
+  invalid_report_speaker: "Summary could not be completed. Please try again.",
+  invalid_report_json: "Summary could not be completed. Please try again.",
+  invalid_report_structure: "Summary could not be completed. Please try again.",
+  invalid_report_component_data: "Summary could not be completed. Please try again.",
+  invalid_report_sources: "Summary could not be completed. Please try again.",
+  unsupported_report_claim: "Summary could not be completed. Please try again.",
+  invalid_report_evidence: "Summary could not be completed. Please try again.",
   summary_in_progress: "A summary is already being generated for this meeting.",
   no_transcript: "This meeting has no saved transcript to summarize.",
 };
@@ -207,7 +207,7 @@ export class SummaryGenerationError extends Error {
     super(Object.hasOwn(SUMMARY_ERRORS, code) ? SUMMARY_ERRORS[code] : "The model could not generate a valid summary. Retry to generate again; automatic summaries are off.");
     this.name = "SummaryGenerationError";
     this.needsSettings = ["model_not_configured", "model_authentication", "model_connection", "model_timeout", "provider_error", "invalid_response"].includes(code);
-    // Only display schema paths; never treat an arbitrary provider/model string as a location.
+    // Keep a validated path for diagnostics, outside reader-facing copy.
     const pathNames = new Set("parts sections blocks source_refs quote data nodes edges cells columns rows options source_segment_ids text title detail speaker_id evidence_quote executive_summary executive_summary_source_segment_ids id layout_type layout type label value unit series source target relation row column op block_index span emphasis children field".split(" "));
     this.location = typeof location === "string" && location.length <= 240
       && location.split(".").every(part => pathNames.has(part) || /^\d+$/.test(part))
@@ -217,19 +217,14 @@ export class SummaryGenerationError extends Error {
 
 type Translate = (source: string, ...values: Array<string | number | undefined>) => string;
 export function summaryFailureMessage(error: SummaryGenerationError, translate: Translate): string {
-  const message = translate(error.message);
-  return error.location ? `${message} ${translate("Location: {0}", error.location)}` : message;
+  return translate(error.message);
 }
 
-export async function generateMeetingReport(id: string, summaryKind?: SummaryKind): Promise<ReportRevision> {
+export async function generateMeetingReport(id: string): Promise<ReportRevision> {
   let res: Response;
   try {
     res = await backendRequest(`/meetings/${encodeURIComponent(id)}/reports/generate`, {
       method: "POST",
-      ...(summaryKind && {
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ summary_kind: summaryKind }),
-      }),
     });
   } catch {
     throw new SummaryGenerationError("model_connection");
@@ -307,36 +302,6 @@ export async function fetchLocalModels(lmStudio: boolean, input: { api_key?: str
 
 function reportHtmlUrl(report: ReportRevision): string {
   return `/meetings/${encodeURIComponent(report.meeting_id)}/reports/${encodeURIComponent(report.report_id)}/${report.revision}/html`;
-}
-
-export interface LessonExercise {
-  id: string;
-  part_id: string;
-  question: string;
-  options: string[];
-  correct_index: number;
-  explanation: string;
-  source_quote: string;
-}
-
-function exerciseUrl(report: ReportRevision): string {
-  return reportHtmlUrl(report).replace(/\/html$/, "/exercises");
-}
-
-export async function fetchLessonExercises(report: ReportRevision): Promise<LessonExercise[]> {
-  const response = await backendRequest(exerciseUrl(report));
-  if (!response.ok) throw new Error("Could not load lesson exercises.");
-  return response.json();
-}
-
-export async function addLessonExercise(report: ReportRevision, partId: string, requestId: string): Promise<LessonExercise> {
-  const response = await backendRequest(exerciseUrl(report), {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ part_id: partId, request_id: requestId }),
-  });
-  if (response.status === 503) throw new Error("Configure a summary model in Settings to add an exercise.");
-  if (!response.ok) throw new Error("Could not add the exercise. Please try again.");
-  return response.json();
 }
 
 export async function fetchReportMarkdown(report: ReportRevision): Promise<string> {

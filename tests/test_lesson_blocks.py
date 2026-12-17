@@ -124,11 +124,11 @@ def test_horizontal_tangent_outside_viewport_is_clipped_without_dividing_by_zero
     assert 'class="lesson-tangent"' in plot_html(plot, math.steps[1], "clipped", "zh")
 
 
-def test_evidence_timestamp_omits_separator_without_speaker():
+def test_block_displays_without_source_controls():
     block = layered_example()
     segment = source("政府要妥善解決水貨客的問題", key="s", start=12).model_copy(update={"speaker_id": None})
     html = render_report(revision(lesson_document([block])), [segment])
-    assert "<small>00:12</small>" in html
+    assert "<summary>" not in html and "逐字稿來源" not in html
 
 
 def test_invalid_component_data_cannot_reach_interactive_renderers():

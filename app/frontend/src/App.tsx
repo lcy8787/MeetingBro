@@ -1,7 +1,8 @@
+import { Select } from "./components/Select";
 import { t, useI18n } from "./i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import type { ExportMeetingResponse, LanguageCode, SummaryKind, TranscriptSegment } from "./types";
+import type { ExportMeetingResponse, LanguageCode, TranscriptSegment } from "./types";
 import { useSessionSocket } from "./session/useSessionSocket";
 import type { ExportMeetingInput } from "./session/useSessionSocket";
 import { useBackendStatus } from "./system/useBackendStatus";
@@ -222,7 +223,6 @@ export default function App() {
   const [runtimeProfile, setRuntimeProfile] = useState("balanced");
   const [vocabulary, setVocabulary] = useState("");
   const [sessionEnabled, setSessionEnabled] = useState(false);
-  const [sessionSummaryKind, setSessionSummaryKind] = useState<SummaryKind>();
   const [lastExport, setLastExport] = useState<ExportMeetingResponse | null>(null);
   const [exportRoot, setExportRoot] = useState<string>("");
   const [exporting, setExporting] = useState(false);
@@ -230,7 +230,7 @@ export default function App() {
   const [actionFeedback, setActionFeedback] = useState<NoticeFeedback | null>(null);
   const [bookmarkFeedback, setBookmarkFeedback] = useState<NoticeFeedback | null>(null);
   const [bilingualExport, setBilingualExport] = useState(false);
-  const [pendingSession, setPendingSession] = useState<{ summaryKind: SummaryKind; source: string } | null>(null);
+  const [pendingSession, setPendingSession] = useState<{ source: string } | null>(null);
   const [diagnosticsMode, setDiagnosticsMode] = useState<"simple" | "advanced">(
     () => (window.localStorage.getItem("meetingbro.diagnosticsMode") === "advanced" ? "advanced" : "simple"),
   );
@@ -248,7 +248,7 @@ export default function App() {
     catch { setAudioDeviceError(true); }
   }, []);
   const { connected, state, meetingId, sessionStartedAt, elapsedSeconds, sessionStats, audioLevel, segments, previewSegment, previewSegments, isExperimentalPreview, previewDisplayText, previewIsStreaming, departingPreviewSegments, latestByType, liveReport, finalJob, notes, lastError, lastErrorCode, saveBookmark, applyVocabulary, exportMeeting, pauseSession, resumeSession, stopSession } =
-    useSessionSocket({ enabled: sessionEnabled, source, speechLanguage, summaryLanguage, summaryKind: sessionSummaryKind, subtitleLanguage, runtimeProfile, audioDevice, loopbackDevice });
+    useSessionSocket({ enabled: sessionEnabled, source, speechLanguage, summaryLanguage, subtitleLanguage, runtimeProfile, audioDevice, loopbackDevice });
 
   const backend = useBackendStatus();
 
@@ -863,13 +863,12 @@ export default function App() {
 
   const startSession = (next: NonNullable<typeof pendingSession>) => {
     setSource(next.source);
-    setSessionSummaryKind(next.summaryKind);
     setPendingSession(null);
     setSessionEnabled(true);
   };
 
-  const requestStartSession = (summaryKind: SummaryKind, nextSource: string) => {
-    const next = { summaryKind, source: nextSource };
+  const requestStartSession = (nextSource: string) => {
+    const next = { source: nextSource };
     if (hasRetainedMeetingData) {
       setPendingSession(next);
       return;
@@ -948,76 +947,76 @@ export default function App() {
       <h3>{t("Recording and languages")}</h3>
           <label className="settings-field">
             <span>{t("Interface")}</span>
-            <select aria-label={t("UI language")} value={uiLanguage} onChange={(e) => setUiLanguage(e.target.value === "en" ? "en" : "zh-Hant")}>
+            <Select aria-label={t("UI language")} value={uiLanguage} onValueChange={value => setUiLanguage(value === "en" ? "en" : "zh-Hant")}>
               <option value="zh-Hant">繁體中文</option>
               <option value="en">English</option>
-            </select>
+            </Select>
           </label>
 
             <label className="settings-field">
               <span>{t("Capture")} <InputLevelPreview source={source} micDevice={audioDevice} speakerName={loopbackDevice} active={sessionEnabled} running={state === "running"} level={audioLevel} /></span>
-              <select aria-label={t("Capture")} value={source} onChange={(e) => setSource(e.target.value)}>
+              <Select aria-label={t("Capture")} value={source} onValueChange={value => setSource(value)}>
                 <option value="mic">{t("Mic")}</option>
                 <option value="loopback">{t("System audio")}</option>
                 <option value="mixed">{t("System + Mic")}</option>
                 <option value="sample">{t("Sample audio (demo)")}</option>
-              </select>
+              </Select>
             </label>
             {(source === "mic" || source === "mixed") && (
               <label className="settings-field">
                 <span>{t("Mic device")}</span>
-                <select value={audioDevice} onChange={(e) => setAudioDevice(e.target.value)}>
+                <Select value={audioDevice} onValueChange={value => setAudioDevice(value)}>
                   <option value="">{t("Default")}</option>
                   {audioDevice && !audioDevices?.mics.some(device => device.id === audioDevice) && <option value={audioDevice}>{t("Unavailable device ({0})", audioDevice)}</option>}
                   {audioDevices?.mics.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-                </select>
+                </Select>
               </label>
             )}
             {(source === "loopback" || source === "system" || source === "mixed") && (
               <label className="settings-field">
                 <span>{t("Output device")}</span>
-                <select value={loopbackDevice} onChange={(e) => setLoopbackDevice(e.target.value)}>
+                <Select value={loopbackDevice} onValueChange={value => setLoopbackDevice(value)}>
                   <option value="">{t("Default")}</option>
                   {loopbackDevice && !audioDevices?.loopbacks.some(device => device.id === loopbackDevice) && <option value={loopbackDevice}>{t("Unavailable device ({0})", loopbackDevice)}</option>}
                   {audioDevices?.loopbacks.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-                </select>
+                </Select>
               </label>
             )}
             <button type="button" className="settings-btn" onClick={() => void refreshAudioDevices()}>{t("Refresh audio devices")}</button>
             {audioDeviceError && <p className="settings-hint" role="status">{t("Could not load audio devices.")}</p>}
             <label className="settings-field">
               <span>{t("Mode")}</span>
-              <select value={runtimeProfile} onChange={(e) => handleRuntimeProfileChange(e.target.value)}>
+              <Select value={runtimeProfile} onValueChange={value => handleRuntimeProfileChange(value)}>
                 <option value="balanced">{t("Balanced")}</option>
                 <option value="performance">{t("Performance")}</option>
                 <option value="summary_only">{t("Summary only")}</option>
-              </select>
+              </Select>
             </label>
             <label className="settings-field">
               <span>{t("Transcription language")}</span>
-              <select disabled={autoSpeechOnly} value={autoSpeechOnly ? "auto" : speechLanguage} onChange={(e) => setSpeechLanguage(e.target.value)}>
+              <Select disabled={autoSpeechOnly} value={autoSpeechOnly ? "auto" : speechLanguage} onValueChange={value => setSpeechLanguage(value)}>
                 <option value="auto">{autoSpeechOnly ? "自動辨識粵語／英語" : t("Auto")}</option>
                 <option value="en">{t("English")}</option>
                 <option value="zh">{t("Chinese")}</option>
                 <option value="de">{t("Deutsch")}</option>
-              </select>
+              </Select>
             </label>
             <label className="settings-field">
               <span>{t("Summary language")}</span>
-              <select value={summaryLanguage} onChange={(e) => setSummaryLanguage(e.target.value as LanguageCode)}>
+              <Select value={summaryLanguage} onValueChange={value => setSummaryLanguage(value as LanguageCode)}>
                 <option value="en">{t("English")}</option>
                 <option value="zh">{t("Traditional Chinese")}</option>
                 <option value="de">{t("Deutsch")}</option>
-              </select>
+              </Select>
             </label>
             <label className="settings-field">
               <span>{t("Translation language")}</span>
-              <select value={summaryOnlyMode ? "off" : subtitleLanguage} onChange={(e) => setSubtitleLanguage(e.target.value)} disabled={summaryOnlyMode}>
+              <Select value={summaryOnlyMode ? "off" : subtitleLanguage} onValueChange={value => setSubtitleLanguage(value)} disabled={summaryOnlyMode}>
                 <option value="off">{t("Off")}</option>
                 <option value="en">{t("English")}</option>
                 <option value="zh">{t("Chinese")}</option>
                 <option value="de">{t("Deutsch")}</option>
-              </select>
+              </Select>
             </label>
     </section>
     <section className="settings-section">
@@ -1037,7 +1036,7 @@ export default function App() {
       {lastExport && <p className="settings-hint">{t("Latest export:")} {lastExport.export_dir}</p>}
     </section>
     <section className="settings-section">
-      <button type="button" onClick={() => { setSettingsOpen(false); requestStartSession("meeting", "sample"); }} disabled={!backend.isReady || sessionEnabled}>{t("▶ Try sample")}</button>
+      <button type="button" onClick={() => { setSettingsOpen(false); requestStartSession("sample"); }} disabled={!backend.isReady || sessionEnabled}>{t("▶ Try sample")}</button>
     </section>
   </div>;
   const diagnostics = <div className="recorder-diagnostics">
@@ -1470,9 +1469,9 @@ export default function App() {
     <RecorderView ready={backend.isReady} active={sessionEnabled} state={state} meetingId={meetingId} elapsed={elapsedSeconds} audioLevel={audioLevel}
       segments={segments} summary={latestByType.final_summary ?? cumulative ?? rolling} report={liveReport} finalJob={finalJob}
       error={lastError} errorCode={lastErrorCode} feedback={actionFeedback ?? bookmarkFeedback}
-      summaryLanguage={summaryLanguage} sessionSummaryKind={sessionSummaryKind} summaryOnly={summaryOnlyMode} liveTranscript={liveTranscript}
+      summaryLanguage={summaryLanguage} summaryOnly={summaryOnlyMode} liveTranscript={liveTranscript}
       liveExtras={null}
-      onStart={(summaryKind) => requestStartSession(summaryKind, source)} onPause={pauseSession} onResume={resumeSession}
+      onStart={() => requestStartSession(source)} onPause={pauseSession} onResume={resumeSession}
       onStop={() => { stopSession(); setSessionEnabled(false); }}
       onExport={handleExportMeeting} onSettings={() => openSettings()} onModelSettings={() => openSettings("models")} onDiagnostics={() => openSettings("diagnostics")} />
       {pendingSession && (

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from summary_fixtures import summary_response
 from meetingbro.reports.generator import ReportGenerationError, generate_report
 from meetingbro.reports.standalone import write_standalone_report
 from meetingbro.schemas import ReportDocument, ReportRevision, TranscriptSegment
@@ -171,7 +172,8 @@ def test_generated_title_replaces_history_preview_and_survives_restart(tmp_path,
     monkeypatch.setattr(main.app.state, 'storage', storage, raising=False)
     monkeypatch.setattr(main.app.state, 'report_locks', {}, raising=False)
     monkeypatch.setattr(main.app.state, 'inference_coordinator', InferenceCoordinator(), raising=False)
-    client = Client(payload, {**payload, 'title': '方案評估進展'})
+    client = Client(summary_response('甲方案適合先試用。', title=payload['title']),
+                    summary_response('尚未達成共識。', title='方案評估進展', excerpt=2))
     monkeypatch.setattr(main.OpenAICompatibleClient, 'from_env', classmethod(lambda cls: client))
     async def run():
         assert (await main.list_meetings_endpoint(limit=100))[0].title == transcript[0].text

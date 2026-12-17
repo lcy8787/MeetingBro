@@ -6,6 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from meetingbro import main
+from summary_fixtures import summary_response
 from meetingbro.jobs import final_summary
 from meetingbro.jobs.final_summary import FinalSummaryWorker
 from meetingbro.resources.coordinator import InferenceCoordinator
@@ -83,11 +84,8 @@ def test_text_import_retries_with_configured_model_and_exports_html(text_import_
     class Model:
         def chat(self, *, user, **kwargs):
             source, = json.loads(user)["transcript"]
-            assert source["text"] == text.strip()
-            return json.dumps({
-                "title": title,
-                "blocks": [{"type": "bullet", "text": "Review the draft.", "source_segment_ids": [source["id"]]}],
-            })
+            assert source == [1, text.strip()]
+            return json.dumps(summary_response("Review the draft.", title=title))
 
     async def finished(meeting_id):
         async with asyncio.timeout(3):
@@ -120,8 +118,8 @@ def test_text_import_retries_with_configured_model_and_exports_html(text_import_
             assert "meeting-report.html" in exported.files
             html = (Path(exported.export_dir) / "meeting-report.html").read_text(encoding="utf-8")
             assert f"<title>{title}</title>" in html
-            assert "<small>&lt;agenda&gt;.txt</small>" in html
-            assert "&lt;script&gt;before publishing&lt;/script&gt;" in html
+            assert "Review the draft." in html and "<script>before publishing" not in html
+            assert report.document.parts[0].blocks[0].source_refs[0].quote == text.strip()
         finally:
             await worker.close()
 
@@ -133,7 +131,7 @@ def test_import_keeps_summary_kind_for_automatic_and_manual_generation(text_impo
     storage, worker = text_import_backend
     generated_kinds = []
 
-    def generate(segments, *, language, client, summary_kind):
+    def generate(segments, *, language, client, summary_kind, progress):
         generated_kinds.append(summary_kind)
         return ReportDocument(title="Saved report", generation_method="llm")
 
@@ -145,7 +143,8 @@ def test_import_keeps_summary_kind_for_automatic_and_manual_generation(text_impo
     async def exercise():
         worker.start()
         try:
-            meeting = await main.import_text(ImportTextRequest(filename="notes.txt", text="Original text", summary_kind=kind))
+            text = "老師：今堂講例題。" if kind == "lesson" else "開會決定下週上線。"
+            meeting = await main.import_text(ImportTextRequest(filename="notes.txt", text=text))
             async with asyncio.timeout(3):
                 while storage.get_final_summary_job(meeting.id)["status"] not in {"failed", "succeeded"}:
                     await asyncio.sleep(0.01)
@@ -168,9 +167,9 @@ def test_legacy_regeneration_sets_kind_when_report_is_saved(text_import_backend,
     storage, _ = text_import_backend
     generated_kinds = []
 
-    def generate(segments, *, language, client, summary_kind=None):
+    def generate(segments, *, language, client, summary_kind, progress):
         generated_kinds.append(summary_kind)
-        if len(generated_kinds) == 2:
+        if len(generated_kinds) == 1:
             raise main.ReportGenerationError("Model failed")
         return ReportDocument(title="Saved report", generation_method="llm")
 
@@ -181,14 +180,15 @@ def test_legacy_regeneration_sets_kind_when_report_is_saved(text_import_backend,
     async def exercise():
         meeting = await main.import_text(ImportTextRequest(filename="notes.txt", text="Original text"))
         storage.suspend_pending_final_summary_jobs()
-        old_report = await main.generate_meeting_report(meeting.id)
-        assert storage.get_meeting(meeting.id)["summary_kind"] is None
+        # Simulate a pre-classification record.
+        with storage._conn:
+            storage._conn.execute("UPDATE meetings SET summary_kind=NULL WHERE id=?", (meeting.id,))
         with pytest.raises(HTTPException, match="502"):
-            await main.generate_meeting_report(meeting.id, GenerateReportRequest(summary_kind="meeting"))
+            await main.generate_meeting_report(meeting.id)
         assert storage.get_meeting(meeting.id)["summary_kind"] is None
-        new_report = await main.generate_meeting_report(meeting.id, GenerateReportRequest(summary_kind="lesson"))
-        assert storage.get_meeting(meeting.id)["summary_kind"] == "lesson"
-        assert await main.list_reports(meeting.id) == [old_report, new_report]
-        assert generated_kinds == [None, "meeting", "lesson"]
+        new_report = await main.generate_meeting_report(meeting.id)
+        assert storage.get_meeting(meeting.id)["summary_kind"] == "meeting"
+        assert await main.list_reports(meeting.id) == [new_report]
+        assert generated_kinds == ["meeting", "meeting"]
 
     asyncio.run(exercise())

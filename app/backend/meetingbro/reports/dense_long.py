@@ -13,6 +13,7 @@ stay inspectable and testable.
 from __future__ import annotations
 
 import html
+from .editorial import reader_text
 import json
 import os
 import re
@@ -25,7 +26,6 @@ SCHEMA_HINT = {
     "title": "string",
     "subtitle": "string",
     "hero": "one-sentence conclusion",
-    "chips": ["short labels"],
     "sections": [{
         "id": "slug", "kicker": "01 · TOPIC", "title": "string", "span": 12,
         "lead": "detailed paragraph, not a teaser",
@@ -37,7 +37,7 @@ SCHEMA_HINT = {
         "table": {"headers": ["..."], "rows": [["..."]]},
         "flow": [{"title": "step", "body": "detail"}],
         "timeline": [{"time": "00:00", "title": "event", "body": "detail"}],
-        "diagram": {"type": "bars|flow|relation|loop|function", "title": "string", "items": []},
+        "diagram": {"type": "bars|flow|relation|loop", "title": "string", "items": []},
         "callout": "warning / judgement / caveat",
         "evidence": ["00:12 speaker quote or timestamp reference"]
     }],
@@ -54,11 +54,12 @@ Hard requirements:
 - For a long transcript aim for 14-22 sections; for a short transcript at least 8 sections if material allows. Never compress a long talk into a few generic sections.
 - Every section lead must be a detailed paragraph (at least 120 Chinese characters when material allows) explaining what happened, why it matters, mechanism/details, example, and risk/caveat.
 - Every section must contain at least TWO non-bullet elements chosen from: code, stats, tiles, table, flow, timeline, diagram, checklist, callout. Bullets alone are forbidden.
-- Diversify elements across the report: use code blocks for programming, loop/function diagrams for maths/code, tables for comparisons/decisions, flow for processes/causality, timeline for sequence, stats/bars for numbers, tiles for parallel concepts, checklist for actions, callout for warnings/judgement.
-- If content mentions code, loops, arrays, classes, pointers, APIs or algorithms, include a concrete code block with comments.
+- Diversify elements across the report: use code blocks for programming, loop diagrams for code, tables for comparisons/decisions, flow for processes/causality, timeline for sequence, stats/bars for numbers, tiles for parallel concepts, checklist for actions, callout for warnings/judgement.
+- Include code only if it was actually shown. Never generate extra examples or infer a trace from a keyword.
 - If content mentions prices, performance, percentages, durations or quantities, include stats and/or bars diagram with exact values from transcript.
 - If content mentions choices, trade-offs, old vs new, pros/cons, include a comparison table.
 - If content mentions steps, pipeline, architecture or causality, include flow or relation diagram.
+- Never generate practice questions, self-tests or flashcards. Never discuss missing evidence, transcripts or the generation process in the reader's copy.
 - Do not invent numbers, dates, prices, names or decisions. Mark uncertainty in caveats.
 - Keep evidence timestamps when available; every section should cite at least one timestamp or speaker reference if present.
 - No raw HTML. No markdown fences. JSON only.
@@ -105,22 +106,20 @@ def call_openrouter(transcript: str, *, model: str|None=None, api_key: str|None=
     content=data['choices'][0]['message']['content']
     return json.loads(content)
 
-def offline_report(transcript: str, title: str='會議密集長報告') -> dict[str,Any]:
+def offline_report(transcript: str, title: str='錄音摘要') -> dict[str,Any]:
     """Deterministic fallback: useful structure even without an LLM key."""
     segs=parse_transcript(transcript)
     size=max(12, (len(segs)+23)//24)
     chunks=[segs[i:i+size] for i in range(0,len(segs),size)] or [[Segment(text=transcript[:500])]]
     sections=[]
     for idx,chunk in enumerate(chunks,1):
-        bullets=[f"{s.start+' ' if s.start else ''}{s.text[:260]}" for s in chunk[:8]]
+        first = chunk[0].text
+        title_line = re.split(r'[。！？!?]', first)[0][:52]
         sections.append({
-            'id':f'section-{idx}','kicker':f'{idx:02d} · TRANSCRIPT','title':f'第 {idx} 部分：內容詳解','span':12,
-            'lead':'以下按逐字稿順序整理重點。離線模式只做結構化抽取；接上 LLM 後會再補上背景、判斷、比較表與圖表。',
-            'bullets':bullets,
-            'timeline':[{'time':s.start or f'#{j+1}','title':s.speaker or '內容','body':s.text[:180]} for j,s in enumerate(chunk[:6])],
-            'evidence':[s.start for s in chunk if s.start][:6],
+            'id':f'section-{idx}', 'kicker':f'PART {idx:02d}', 'title':title_line, 'span':12,
+            'timeline':[{'time':s.start, 'title':s.speaker, 'body':s.text} for s in chunk],
         })
-    return {'title':title,'subtitle':'由逐字稿生成的密集長報告','hero':'先看結論，再逐節往下讀細節、證據與不確定位置。','chips':['密集版面','長報告','SVG 圖表','證據時間戳'],'sections':sections,'caveats':['離線 fallback 未經 LLM 語意編輯，術語與 ASR 錯誤需人工核對。']}
+    return {'title':title, 'sections':sections}
 
 def esc(x:Any)->str: return html.escape(str(x or ''))
 
@@ -146,26 +145,22 @@ def svg_loop(d:dict)->str:
         x=90+i*118
         circles+=f'<circle cx="{x}" cy="140" r="42" fill="#2563eb"/><text x="{x}" y="136" text-anchor="middle" fill="white" font-weight="900">{esc(it.get("label"))}</text><text x="{x}" y="160" text-anchor="middle" fill="#dbeafe" font-size="12">{esc(it.get("note"))}</text>'
         if i<len(items)-1: circles+=f'<text x="{x+58}" y="148" font-size="26" fill="#f59e0b" font-weight="900">→</text>'
-    return f'<svg viewBox="0 0 760 280" role="img"><rect width="760" height="280" rx="18" fill="#0f172a"/><text x="28" y="42" fill="white" font-size="20" font-weight="800">{esc(d.get("title") or "Loop trace")}</text>{circles}<text x="28" y="242" fill="#cbd5e1">逐圈寫低狀態，唔好靠估。</text></svg>'
-
-def svg_function(d:dict)->str:
-    return f'''<svg viewBox="0 0 760 340" role="img"><rect width="760" height="340" rx="18" fill="#f8fafc"/><text x="28" y="42" font-size="20" font-weight="800">{esc(d.get("title") or "Function graph")}</text><line x1="80" y1="280" x2="700" y2="280" stroke="#94a3b8" stroke-width="3"/><line x1="120" y1="300" x2="120" y2="70" stroke="#94a3b8" stroke-width="3"/><path d="M120 260 C260 250 330 120 470 105 C570 95 640 150 690 90" fill="none" stroke="#2563eb" stroke-width="6"/><circle cx="470" cy="105" r="9" fill="#f59e0b"/><text x="486" y="100" font-weight="800">關鍵點</text><text x="650" y="310">x</text><text x="92" y="82">y</text></svg>'''
+    return f'<svg viewBox="0 0 760 280" role="img"><rect width="760" height="280" rx="18" fill="#0f172a"/><text x="28" y="42" fill="white" font-size="20" font-weight="800">{esc(d.get("title") or "Loop trace")}</text>{circles}</svg>'
 
 def render_diagram(d:dict|None)->str:
-    if not d: return ''
+    if not d or not d.get('items'): return ''
     t=d.get('type')
     if t=='bars': return svg_bars(d)
     if t=='loop': return svg_loop(d)
-    if t=='function': return svg_function(d)
-    return svg_flow(d)
+    return svg_flow(d) if t in ('flow', 'relation') else ''
 
 CSS='''
-*{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#172033;font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.6}main{max-width:1240px;margin:auto;padding:18px}.hero{background:linear-gradient(135deg,#111827,#1e3a8a);color:#fff;border-radius:24px;padding:32px}.eyebrow{font-size:12px;letter-spacing:.16em;color:#93c5fd;font-weight:800}h1{font-size:clamp(34px,5vw,58px);line-height:1.1;margin:10px 0}.lead{color:#dbeafe;font-size:18px}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{background:#ffffff1c;border:1px solid #ffffff33;border-radius:999px;padding:6px 11px;font-size:13px}.nav{position:sticky;top:0;z-index:5;display:flex;gap:8px;overflow:auto;padding:12px 0;background:#eef1f5}.nav a{white-space:nowrap;text-decoration:none;background:#fff;border:1px solid #dbe2ea;color:#1d4ed8;padding:7px 12px;border-radius:999px;font-size:13px;font-weight:700}.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px;grid-auto-flow:dense;align-items:start}.mod{background:#fff;border:1px solid #dbe2ea;border-radius:18px;padding:22px;min-width:0}.s12{grid-column:span 12}.s8{grid-column:span 8}.s7{grid-column:span 7}.s6{grid-column:span 6}.s5{grid-column:span 5}.s4{grid-column:span 4}.kicker{font-size:12px;font-weight:800;letter-spacing:.12em;color:#2563eb}h2{margin:4px 0 14px;font-size:25px}.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.tile{padding:14px;border-radius:14px;background:#f8fafc;border:1px solid #e2e8f0}.tile b{color:#1d4ed8}table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:11px;border-bottom:1px solid #e2e8f0;text-align:left;vertical-align:top}th{background:#eff6ff;color:#1e40af}.flow{display:flex;gap:10px;align-items:stretch}.box{flex:1;background:#f8fafc;border:1px solid #dbe2ea;border-radius:14px;padding:14px;text-align:center}.arr{align-self:center;color:#2563eb;font-size:24px;font-weight:900}.timeline{list-style:none;margin:0;padding:0}.timeline li{display:grid;grid-template-columns:92px 24px 1fr;gap:10px;position:relative;padding-bottom:18px}.timeline li:before{content:"";position:absolute;left:103px;top:24px;bottom:0;width:2px;background:#cbd5e1}.dot{width:18px;height:18px;border-radius:50%;background:#2563eb;border:4px solid #dbeafe;z-index:1}.time{font-weight:800;color:#2563eb}.callout{border-left:5px solid #f59e0b;background:#fff7ed;padding:14px;border-radius:0 14px 14px 0}.evidence{font-size:13px;color:#64748b}svg{width:100%;height:auto;display:block}footer{color:#64748b;font-size:13px;padding:24px 4px}pre{background:#0f172a;color:#e2e8f0;border-radius:14px;padding:16px;overflow:auto;line-height:1.55}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}.stat{background:#eff6ff;border-radius:14px;padding:14px}.stat b{display:block;font-size:28px;color:#1d4ed8}.check{list-style:none;padding:0}.check li{padding:8px 0;border-bottom:1px dashed #cbd5e1}.check li:before{content:'☐ ';color:#2563eb;font-weight:900}@media(max-width:850px){main{padding:10px}.hero{padding:22px}.mod{padding:16px}.s8,.s7,.s6,.s5,.s4{grid-column:span 12}.tiles{grid-template-columns:1fr 1fr}.stats{grid-template-columns:1fr 1fr}.flow{flex-direction:column}.arr{transform:rotate(90deg)}table{display:block;overflow:auto}svg{max-height:320px}}@media(max-width:520px){.tiles{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}h2{font-size:22px}}
+*{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#172033;font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.6}main{max-width:1240px;margin:auto;padding:18px}.hero{background:linear-gradient(135deg,#111827,#1e3a8a);color:#fff;border-radius:24px;padding:32px}.eyebrow{font-size:12px;letter-spacing:.16em;color:#93c5fd;font-weight:800}h1{font-size:clamp(34px,5vw,58px);line-height:1.1;margin:10px 0}.lead{color:#dbeafe;font-size:18px}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{background:#ffffff1c;border:1px solid #ffffff33;border-radius:999px;padding:6px 11px;font-size:13px}.nav{position:sticky;top:0;z-index:5;display:flex;gap:8px;overflow:auto;padding:12px 0;background:#eef1f5}.nav a{white-space:nowrap;text-decoration:none;background:#fff;border:1px solid #dbe2ea;color:#1d4ed8;padding:7px 12px;border-radius:999px;font-size:13px;font-weight:700}.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px;margin-top:16px;align-items:stretch}.mod{background:#fff;border:1px solid #dbe2ea;border-radius:18px;padding:22px;min-width:0}.s12{grid-column:span 12}.s8{grid-column:span 8}.s7{grid-column:span 7}.s6{grid-column:span 6}.s5{grid-column:span 5}.s4{grid-column:span 4}.kicker{font-size:12px;font-weight:800;letter-spacing:.12em;color:#2563eb}h2{margin:4px 0 14px;font-size:25px}.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.tile{padding:14px;border-radius:14px;background:#f8fafc;border:1px solid #e2e8f0}.tile b{color:#1d4ed8}table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:11px;border-bottom:1px solid #e2e8f0;text-align:left;vertical-align:top}th{background:#eff6ff;color:#1e40af}.flow{display:flex;gap:10px;align-items:stretch}.box{flex:1;background:#f8fafc;border:1px solid #dbe2ea;border-radius:14px;padding:14px;text-align:center}.arr{align-self:center;color:#2563eb;font-size:24px;font-weight:900}.timeline{list-style:none;margin:0;padding:0}.timeline li{display:grid;grid-template-columns:92px 24px 1fr;gap:10px;position:relative;padding-bottom:18px}.timeline li:before{content:"";position:absolute;left:103px;top:24px;bottom:0;width:2px;background:#cbd5e1}.dot{width:18px;height:18px;border-radius:50%;background:#2563eb;border:4px solid #dbeafe;z-index:1}.time{font-weight:800;color:#2563eb}.callout{border-left:5px solid #f59e0b;background:#fff7ed;padding:14px;border-radius:0 14px 14px 0}.evidence{font-size:13px;color:#64748b}svg{width:100%;height:auto;display:block}footer{color:#64748b;font-size:13px;padding:24px 4px}pre{background:#0f172a;color:#e2e8f0;border-radius:14px;padding:16px;overflow:auto;line-height:1.55}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}.stat{background:#eff6ff;border-radius:14px;padding:14px}.stat b{display:block;font-size:28px;color:#1d4ed8}.check{list-style:none;padding:0}.check li{padding:8px 0;border-bottom:1px dashed #cbd5e1}.check li:before{content:'☐ ';color:#2563eb;font-weight:900}@media(max-width:850px){main{padding:10px}.hero{padding:22px}.mod{padding:16px}.s8,.s7,.s6,.s5,.s4{grid-column:span 12}.tiles{grid-template-columns:1fr 1fr}.stats{grid-template-columns:1fr 1fr}.flow{flex-direction:column}.arr{transform:rotate(90deg)}table{display:block;overflow:auto}svg{max-height:320px}}@media(max-width:520px){.tiles{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}h2{font-size:22px}}
 '''
 
 def render_html(report:dict[str,Any])->str:
     sections=report.get('sections') or []
-    nav=''.join(f'<a href="#{esc(s.get("id") or i)}">{esc(s.get("title"))}</a>' for i,s in enumerate(sections))
+    title = reader_text(report.get('title')) or '錄音摘要'
     body=''
     for i,s in enumerate(sections):
         span=int(s.get('span') or 12); span=6 if span<12 else 12
@@ -184,22 +179,20 @@ def render_html(report:dict[str,Any])->str:
         timeline=''
         if s.get('timeline'):
             timeline='<ol class="timeline">'+''.join(f'<li><span class="time">{esc(x.get("time"))}</span><span class="dot"></span><div><h3>{esc(x.get("title"))}</h3><p>{esc(x.get("body"))}</p></div></li>' for x in s['timeline'])+'</ol>'
-        body+=f'''<section id="{esc(s.get('id') or i)}" class="mod s{span}"><div class="kicker">{esc(s.get('kicker'))}</div><h2>{esc(s.get('title'))}</h2>{render_diagram(s.get('diagram'))}<p>{esc(s.get('lead'))}</p>{f'<pre><code>{esc(s.get(chr(99)+chr(111)+chr(100)+chr(101)))}</code></pre>' if s.get('code') else ''}{f'<div class="stats">{stats}</div>' if stats else ''}{f'<div class="tiles">{tiles}</div>' if tiles else ''}{f'<ul class="check">{checklist}</ul>' if checklist else ''}{f'<ul>{bullets}</ul>' if bullets else ''}{table}{flow}{timeline}{f'<div class="callout">{esc(s.get("callout"))}</div>' if s.get('callout') else ''}{f'<p class="evidence">證據：{esc(" · ".join(map(str,s.get("evidence") or [])))}</p>' if s.get('evidence') else ''}</section>'''
-    caveats=''.join(f'<li>{esc(c)}</li>' for c in report.get('caveats') or [])
-    if caveats:
-        body+=f'<section class="mod s12"><div class="kicker">CAVEATS</div><h2>不確定與核對位</h2><ul>{caveats}</ul></section>'
-    chips=''.join(f'<span class="chip">{esc(c)}</span>' for c in report.get('chips') or [])
-    return f'''<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(report.get('title'))}</title><style>{CSS}</style></head><body><main><section class="hero"><div class="eyebrow">MEETINGBRO DENSE LONG REPORT</div><h1>{esc(report.get('title'))}</h1><p class="lead">{esc(report.get('hero'))}</p><p>{esc(report.get('subtitle'))}</p><div class="chips">{chips}</div></section><nav class="nav">{nav}</nav><div class="grid">{body}</div><footer>Generated by MeetingBro dense_long pipeline. Model returns structured JSON; HTML and SVG are rendered by code.</footer></main></body></html>'''
+        body+=f'''<section id="{esc(s.get('id') or i)}" class="mod s{span}"><div class="kicker">{esc(s.get('kicker'))}</div><h2>{esc(reader_text(s.get('title')))}</h2>{render_diagram(s.get('diagram'))}<p>{esc(reader_text(s.get('lead')))}</p>{f'<pre><code>{esc(s.get("code"))}</code></pre>' if s.get('code') else ''}{f'<div class="stats">{stats}</div>' if stats else ''}{f'<div class="tiles">{tiles}</div>' if tiles else ''}{f'<ul class="check">{checklist}</ul>' if checklist else ''}{f'<ul>{bullets}</ul>' if bullets else ''}{table}{flow}{timeline}{f'<div class="callout">{esc(s.get("callout"))}</div>' if s.get('callout') else ''}</section>'''
+    lead = reader_text(report.get('hero')) or ''
+    return f'''<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title><style>{CSS}</style></head><body><main><header class="hero"><h1>{esc(title)}</h1><p class="lead">{esc(lead)}</p></header><div class="grid">{body}</div></main></body></html>'''
 
-def generate_report(transcript:str, *, title:str='會議密集長報告', use_llm:bool=True, model:str|None=None) -> tuple[dict[str,Any],str]:
+def generate_report(transcript:str, *, title:str='錄音摘要', use_llm:bool=True, model:str|None=None) -> tuple[dict[str,Any],str]:
     report=None
     if use_llm and os.getenv('OPENROUTER_API_KEY'):
         report=call_openrouter(transcript,model=model)
     else:
         report=offline_report(transcript,title=title)
-    return plan_components(report), render_html(plan_components(report))
+    report = plan_components(report)
+    return report, render_html(report)
 
-def write_report(transcript_path:str|Path, out_html:str|Path, *, title:str='會議密集長報告', use_llm:bool=True, model:str|None=None) -> Path:
+def write_report(transcript_path:str|Path, out_html:str|Path, *, title:str='錄音摘要', use_llm:bool=True, model:str|None=None) -> Path:
     text=Path(transcript_path).read_text(encoding='utf-8')
     report,html_text=generate_long_report(text,title=title,use_llm=use_llm,model=model)
     out=Path(out_html); out.parent.mkdir(parents=True,exist_ok=True); out.write_text(html_text,encoding='utf-8')
@@ -238,15 +231,15 @@ def merge_reports(parts: list[dict[str,Any]], *, title: str) -> dict[str,Any]:
             if c not in chips: chips.append(c)
     first=parts[0] if parts else {}
     return {
-        'title': title or first.get('title') or '會議密集長報告',
-        'subtitle': first.get('subtitle') or '由長逐字稿分段生成後合併',
-        'hero': first.get('hero') or '長逐字稿已分段處理，再合併成一份可往下捲動的密集長報告。',
+        'title': title or first.get('title') or '錄音摘要',
+        'subtitle': first.get('subtitle') or '',
+        'hero': first.get('hero') or '',
         'chips': chips[:10],
         'sections': sections,
         'caveats': list(dict.fromkeys(caveats)),
     }
 
-def generate_long_report(transcript: str, *, title: str='會議密集長報告', use_llm: bool=True, model: str|None=None, max_chars: int=60000) -> tuple[dict[str,Any],str]:
+def generate_long_report(transcript: str, *, title: str='錄音摘要', use_llm: bool=True, model: str|None=None, max_chars: int=60000) -> tuple[dict[str,Any],str]:
     chunks=chunk_transcript(transcript, max_chars=max_chars)
     if len(chunks)==1:
         return generate_report(transcript,title=title,use_llm=use_llm,model=model)
@@ -255,7 +248,6 @@ def generate_long_report(transcript: str, *, title: str='會議密集長報告',
         part,_=generate_report(chunk,title=f'{title}（第 {i}/{len(chunks)} 部分）',use_llm=use_llm,model=model)
         parts.append(part)
     report=plan_components(merge_reports(parts,title=title))
-    report.setdefault('caveats',[]).append(f'逐字稿共分 {len(chunks)} 段處理，避免長文本截斷；段與段之間保留 overlap。')
     return report, render_html(report)
 
 # --- Component planner -------------------------------------------------------
@@ -287,34 +279,19 @@ def classify_section(section: dict[str,Any]) -> list[str]:
     return found
 
 def plan_components(report: dict[str,Any]) -> dict[str,Any]:
-    """Attach component plan and synthesise safe diagram specs where possible."""
+    """Choose visuals from supplied material without adding sample code or placeholders."""
     for section in report.get('sections') or []:
-        components=classify_section(section)
-        section['components']=components
-        if 'code_block' in components and not section.get('code'):
-            section['code']=infer_code_example(section)
-        if 'loop_trace' in components and not section.get('diagram'):
-            section['diagram']={'type':'loop','title':section.get('title') or 'Loop trace','items':[
-                {'label':'i=0','note':'初始化'},{'label':'i=1','note':'更新'},{'label':'i=2','note':'更新'},{'label':'stop','note':'條件不成立'}]}
-        if 'memory_diagram' in components and not section.get('diagram'):
-            section['diagram']={'type':'flow','title':'記憶體 / 資料佈局','items':[
-                {'label':'[0]','note':'第一格'},{'label':'[1]','note':'第二格'},{'label':'[2]','note':'第三格'},{'label':'[n-1]','note':'最後一格'}]}
-        if 'branch_flow' in components and not section.get('flow'):
-            section['flow']=[{'title':'條件','body':'判斷真假'},{'title':'True','body':'執行分支 A'},{'title':'False','body':'執行分支 B'}]
-        if 'decision_table' in components and not section.get('table'):
-            section['table']={'headers':['項目','結論','負責 / 時間'],'rows':[[section.get('title') or '事項','待確認','待確認']]}
+        components = classify_section(section)
+        section['components'] = components
+        bullets = section.get('bullets') or []
+        if 'loop_trace' in components and not section.get('diagram') and 2 <= len(bullets) <= 6:
+            if all(isinstance(line, str) and 0 < len(line.strip()) <= 5 for line in bullets):
+                section['diagram'] = {'type': 'loop', 'title': section.get('title'),
+                                      'items': [{'label': line} for line in bullets]}
+                section['bullets'] = []
+        if 'decision_table' in components and not section.get('table') and len(bullets) >= 2:
+            rows = [re.split(r'[:：]', line, maxsplit=1) for line in bullets if isinstance(line, str)]
+            if len(rows) == len(bullets) and all(len(row) == 2 and all(c.strip() for c in row) for row in rows):
+                section['table'] = {'headers': ['項目', '安排'], 'rows': rows}
+                section['bullets'] = []
     return report
-
-def infer_code_example(section: dict[str,Any]) -> str:
-    text=(str(section.get('title') or '')+' '+str(section.get('lead') or '')).lower()
-    if 'for' in text or '迴圈' in text:
-        return 'for (int i = 0; i < 3; ++i) {\n    cout << i << "\\n";\n}\n// i: 0 -> 1 -> 2 -> stop'
-    if 'array' in text or '陣列' in text:
-        return 'int scores[] = {80, 90, 100};\nfor (int i = 0; i < 3; ++i) {\n    cout << scores[i] << "\\n";\n}'
-    if 'pointer' in text or '指標' in text:
-        return 'int x = 42;\nint* p = &x;\ncout << *p;  // 42'
-    if 'class' in text or '物件' in text:
-        return 'class User {\npublic:\n    string name;\n    void greet() { cout << name; }\n};'
-    if 'if' in text or '條件' in text:
-        return 'if (score >= 60) {\n    cout << "pass";\n} else {\n    cout << "retry";\n}'
-    return '// Code example extracted from transcript context\n// See evidence timestamp for original explanation.'

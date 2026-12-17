@@ -21,7 +21,7 @@ function translate(source, ...values) {
   return (messages[source] ?? source).replace(/\{(\d+)\}/g, (_, index) => values[Number(index)] ?? "");
 }
 
-test("summary failures show the specific translated reason and safe location without retrying", async () => {
+test("summary failures retain internal diagnostics and show a concise retry message", async () => {
   for (const code of ["invalid_report_component_data", "invalid_report_sources", "unsupported_report_claim", "invalid_report_evidence", "invalid_report_json", "invalid_report_structure"]) {
     let calls = 0;
     const api = load("system/backendApi.ts", { fetch: async () => {
@@ -34,9 +34,9 @@ test("summary failures show the specific translated reason and safe location wit
       assert.equal(error.code, code);
       assert.equal(error.needsSettings, false);
       const message = api.summaryFailureMessage(error, translate);
-      assert.match(message, /模型/);
-      assert.match(message, /錯誤位置：parts\.0\.sections\.1\.blocks\.2\.data/);
-      assert.doesNotMatch(message, /private|模型設定/);
+      assert.equal(error.location, "parts.0.sections.1.blocks.2.data");
+      assert.match(message, /未能完成摘要/);
+      assert.doesNotMatch(message, /private|模型設定|證據|逐字稿|parts\./);
       return true;
     });
     assert.equal(calls, 1);
@@ -81,7 +81,7 @@ test("manual and background errors use the same retry notice and show settings o
   const html = renderToStaticMarkup(element);
   assert.match(html, /role="alert"/);
   assert.match(html, /重試/);
-  assert.match(html, /錯誤位置/);
+  assert.doesNotMatch(html, /錯誤位置|parts\./);
   assert.doesNotMatch(html, /開啟設定/);
   assert.equal(retries, 0);
   element.props.children.find(child => child?.type === "button").props.onClick();

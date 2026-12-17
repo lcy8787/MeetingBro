@@ -1,3 +1,4 @@
+import { Select } from "./Select";
 import { t, useI18n } from "../i18n";
 import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
@@ -233,17 +234,17 @@ function SettingsDialog({ onClose, sessionActive, recordingControls, diagnostics
               <p className="settings-hint">{t("Use Generate summary or the automatic summary switch on the summary page. Without a successful model result, only the transcript is available.")}</p>
               <label className="settings-field">
                 <span>{t("Inference resource mode")}</span>
-                <select value={settings.llmResourceMode === "realtime" ? "realtime" : "balanced"} onChange={(e) => update({ llmResourceMode: e.target.value as AppSettings["llmResourceMode"] })}>
+                <Select value={settings.llmResourceMode === "realtime" ? "realtime" : "balanced"} onValueChange={value => update({ llmResourceMode: value as AppSettings["llmResourceMode"] })}>
                   <option value="realtime">{t("Realtime priority")}</option>
                   <option value="balanced">{t("Balanced")}</option>
-                </select>
+                </Select>
               </label>
               <label className="settings-field">
                 <span>{t("Provider preset")}</span>
-                <select onChange={(e) => applyProvider(e.target.value)} value={activePreset}>
+                <Select onValueChange={value => applyProvider(value)} value={activePreset}>
                   <option value="" disabled>{t("Choose…")}</option>
                   {Object.keys(PROVIDER_PRESETS).map((name) => <option key={name} value={name}>{name}</option>)}
-                </select>
+                </Select>
               </label>
               {lmStudio && <p className="settings-hint">{t("Start the local server in LM Studio’s Developer tab, then refresh the model list.")}</p>}
               <label className="settings-field">
@@ -268,12 +269,12 @@ function SettingsDialog({ onClose, sessionActive, recordingControls, diagnostics
                 <button type="button" className="settings-btn" disabled={refreshingModels} onClick={refreshLocalModels}>
                   {refreshingModels ? t("Loading…") : t("Refresh local {0} models", localProvider)}
                 </button>
-                {!!modelList?.models.length && <select aria-label={t("{0} model", localProvider)} value={modelList.models.includes(settings.llm.model) ? settings.llm.model : ""} onChange={(e) => updateLlm(lmStudio || settings.llm.baseUrl === PROVIDER_PRESETS.Ollama.baseUrl
-                  ? { model: e.target.value }
-                  : { baseUrl: PROVIDER_PRESETS.Ollama.baseUrl, model: e.target.value })}>
+                {!!modelList?.models.length && <Select aria-label={t("{0} model", localProvider)} value={modelList.models.includes(settings.llm.model) ? settings.llm.model : ""} onValueChange={value => updateLlm(lmStudio || settings.llm.baseUrl === PROVIDER_PRESETS.Ollama.baseUrl
+                  ? { model: value }
+                  : { baseUrl: PROVIDER_PRESETS.Ollama.baseUrl, model: value })}>
                   <option value="" disabled>{t("Select installed model")}</option>
                   {modelList.models.map((model) => <option key={model} value={model}>{model}</option>)}
-                </select>}
+                </Select>}
                 {modelList && (
                   <span role="status">{modelList.ok
                     ? modelList.models.length ? t("{0} models found", modelList.models.length) : t("No models found. Download or load a model in {0} first.", localProvider)
@@ -297,18 +298,18 @@ function SettingsDialog({ onClose, sessionActive, recordingControls, diagnostics
               <h3>{t("Speech model")}</h3>
               <label className="settings-field">
                 <span>{chinese ? "語音模型" : "Speech model"}</span>
-                <select value={settings.speechModel} onChange={e => update({speechModel: e.target.value as AppSettings["speechModel"]})}>
+                <Select value={settings.speechModel} onValueChange={value => update({speechModel: value as AppSettings["speechModel"]})}>
                   <option value="qwen3">Qwen3-ASR</option>
                   <option value="cantonese-hk-gguf">香港粵語 1.7B · GGUF Q4_K_M</option>
-                </select>
+                </Select>
               </label>
               {settings.speechModel === "cantonese-hk-gguf" && <p className="settings-hint">自動辨識粵語／英語。先執行 scripts/install_qwen3_gguf.sh 或 Windows 的 .ps1 安裝腳本。</p>}
               <label className="settings-field">
                 <span>Qwen3-ASR</span>
-                <select disabled={settings.speechModel === "cantonese-hk-gguf"} value={settings.qwenModelSize} onChange={e => update({ qwenModelSize: e.target.value as AppSettings["qwenModelSize"] })}>
+                <Select disabled={settings.speechModel === "cantonese-hk-gguf"} value={settings.qwenModelSize} onValueChange={value => update({ qwenModelSize: value as AppSettings["qwenModelSize"] })}>
                   <option value="0.6B">0.6B · {chinese ? "輕量快速" : "Lightweight"}</option>
                   <option value="1.7B">1.7B · {chinese ? "高準確度" : "Higher accuracy"}</option>
-                </select>
+                </Select>
               </label>
               <p className="settings-hint">{chinese ? "即時字幕及正式逐字稿共用所選 Qwen3 模型。" : "Live captions and final transcripts share the selected Qwen3 model."}</p>
               <p className="settings-hint">{chinese ? "模型須先安裝於本機；儲存後重新啟動後端套用。" : "Install the model locally first; saving restarts the backend to apply it."}</p>

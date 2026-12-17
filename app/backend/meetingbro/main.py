@@ -26,7 +26,6 @@ from .audio import AudioSource, MicrophoneSource, MixedAudioSource, SystemAudioL
 from .audio.devices import enumerate_audio_devices
 from .exporter import export_meeting
 from .hardware import HardwareProfile, detect_hardware_profile
-from .exercises import router as exercise_router
 from .jobs.final_summary import FinalSummaryWorker
 from .local_access import LocalAccessMiddleware, matches_token, valid_token
 from .llm.connection_check import ModelEndpointError, endpoint_parts, open_public_https
@@ -42,6 +41,8 @@ from .llm.openai_compatible import (
     lm_studio_selected_in_env,
     uses_lm_studio,
 )
+from .reports.progress import Progress, current_progress
+from .reports.scene import infer_summary_kind
 from .reports.generator import ReportGenerationError, generate_report
 from .resources.coordinator import InferenceCoordinator
 from .schemas import (
@@ -558,7 +559,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="MeetingBro backend", version="0.1.0", lifespan=lifespan)
 app.state.report_locks = WeakValueDictionary()
-app.include_router(exercise_router)
 
 CLIENT_ORIGIN = (
     "meetingbro://app" if os.environ.get("MEETINGBRO_CLIENT_ORIGIN") == "meetingbro://app"
@@ -840,7 +840,8 @@ async def import_text(req: ImportTextRequest) -> MeetingListItem:
         )
         for sequence, part in enumerate(_split_import_text(text), 1)
     ]
-    await app.state.final_summary_worker.enqueue_text_import(segments, filename, req.language, req.summary_kind)
+    kind = req.summary_kind or await asyncio.to_thread(infer_summary_kind, segments)
+    await app.state.final_summary_worker.enqueue_text_import(segments, filename, req.language, kind)
     return MeetingListItem(
         id=meeting_id,
         started_at=now,
@@ -849,7 +850,7 @@ async def import_text(req: ImportTextRequest) -> MeetingListItem:
         segment_count=len(segments),
         title=filename,
         source_filename=filename,
-        summary_kind=req.summary_kind,
+        summary_kind=kind,
     )
 
 
@@ -977,6 +978,11 @@ async def retry_final_summary_job(meeting_id: str) -> dict:
     return {key: value for key, value in result.items() if key != "vocabulary"}
 
 
+@app.get("/meetings/{meeting_id}/reports/progress")
+async def report_progress(meeting_id: str) -> dict | None:
+    return current_progress(meeting_id)
+
+
 @app.post("/meetings/{meeting_id}/reports/generate", response_model=ReportRevision)
 async def generate_meeting_report(meeting_id: str, req: GenerateReportRequest | None = None) -> ReportRevision:
     """Generate a new revision off the event loop; recording remains independent."""
@@ -992,8 +998,9 @@ async def generate_meeting_report(meeting_id: str, req: GenerateReportRequest | 
         stored_kind = meeting.get("summary_kind")
         if selected_kind is not None and stored_kind is not None and selected_kind != stored_kind:
             raise HTTPException(status_code=409, detail="The summary type is already set for this recording")
-        summary_kind = stored_kind or selected_kind
-        generation_options = {"summary_kind": summary_kind} if summary_kind is not None else {}
+        summary_kind = stored_kind or selected_kind or await asyncio.to_thread(infer_summary_kind, segments)
+        # A live snapshot may predate the actual lesson. Re-evaluate at stop.
+        persist_kind = selected_kind or (summary_kind if meeting.get("ended_at") else None)
         language = meeting.get("preferred_summary_language")
         if language not in ("zh", "en", "de"):
             language = "en"
@@ -1003,24 +1010,29 @@ async def generate_meeting_report(meeting_id: str, req: GenerateReportRequest | 
         client = OpenAICompatibleClient.from_env()
         if client is None:
             raise HTTPException(status_code=503, detail="No summary model is configured. Open model settings to configure one; only the transcript is available.")
+        progress = Progress(meeting_id)
         try:
-            document = await app.state.inference_coordinator.run(
-                lambda: generate_report(segments, language=language, client=client, **generation_options))
-        except ReportGenerationError as exc:
-            detail = {'code': exc.code, 'message': str(exc)}
-            if exc.location:
-                detail['location'] = exc.location
-            raise HTTPException(status_code=502, detail=detail) from exc
-        report_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"meetingbro:report:{meeting_id}"))
-        existing = await asyncio.to_thread(storage.list_report_revisions, meeting_id)
-        revision = max((r.revision for r in existing if r.report_id == report_id), default=0) + 1
-        report = ReportRevision(report_id=report_id, meeting_id=meeting_id, report_type="meeting",
-                                revision=revision, document=document, created_at=datetime.now(timezone.utc))
-        try:
-            await asyncio.to_thread(storage.insert_report_revision, report, selected_kind if stored_kind is None else None)
-        except (ValueError, sqlite3.IntegrityError) as exc:
-            raise HTTPException(status_code=409, detail="Meeting or report changed during generation") from exc
-        return report
+            try:
+                document = await app.state.inference_coordinator.run(
+                    lambda: generate_report(segments, language=language, client=client, summary_kind=summary_kind, progress=progress))
+            except ReportGenerationError as exc:
+                detail = {'code': exc.code, 'message': str(exc)}
+                if exc.location:
+                    detail['location'] = exc.location
+                raise HTTPException(status_code=502, detail=detail) from exc
+            progress.begin("saving")
+            report_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"meetingbro:report:{meeting_id}"))
+            existing = await asyncio.to_thread(storage.list_report_revisions, meeting_id)
+            revision = max((r.revision for r in existing if r.report_id == report_id), default=0) + 1
+            report = ReportRevision(report_id=report_id, meeting_id=meeting_id, report_type="meeting",
+                                    revision=revision, document=document, created_at=datetime.now(timezone.utc))
+            try:
+                await asyncio.to_thread(storage.insert_report_revision, report, persist_kind if stored_kind is None else None)
+            except (ValueError, sqlite3.IntegrityError) as exc:
+                raise HTTPException(status_code=409, detail="Meeting or report changed during generation") from exc
+            return report
+        finally:
+            progress.close()
 
 
 @app.post("/meetings/{meeting_id}/export", response_model=ExportMeetingResponse)

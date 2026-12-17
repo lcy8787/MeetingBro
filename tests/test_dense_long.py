@@ -7,10 +7,10 @@ def test_parse_transcript():
     segs=parse_transcript('`00:01` **說話者 1**：今日講考試。\n`00:20` **說話者 1**：Part B 四揀三。')
     assert len(segs)==2 and segs[0].start=='00:01'
 
-def test_offline_dense_html_has_svg_and_sections():
+def test_offline_dense_html_has_sections_and_all_turns():
     report,html=generate_report('`00:01` **A**：先做 A+C。\n`00:20` **A**：再做 B。',use_llm=False)
     assert report['sections']
-    assert 'MEETINGBRO DENSE LONG REPORT' in html
+    assert 'MEETINGBRO DENSE LONG REPORT' not in html and '再做 B。' in html
 
 def test_render_diagram_bars():
     html=render_html({'title':'T','hero':'H','sections':[{'id':'x','title':'X','diagram':{'type':'bars','title':'Scores','items':[{'label':'A+C','value':55,'note':'55'}]}}]})
@@ -29,7 +29,7 @@ def test_chunk_long_transcript_no_silent_truncation():
     report,html=generate_long_report(text,title='10 小時測試',use_llm=False,max_chars=20000)
     assert len(report['sections'])>20
     assert '10 小時測試' in html
-    assert '避免長文本截斷' in html
+    assert '避免長文本截斷' not in html and '第 3599 段' in html
 
 def test_xss_escaped():
     html=render_html({'title':'<script>alert(1)</script>','hero':'x','sections':[{'id':'a','title':'<b>x</b>','lead':'<img src=x onerror=alert(1)>'}]})
@@ -43,15 +43,18 @@ def test_component_planner_picks_code_and_loop():
     assert 'code_block' in planned['sections'][0]['components']
     assert 'loop_trace' in planned['sections'][0]['components']
     html=render_html(planned)
-    assert '<pre><code>' in html
-    assert '<svg' in html
+    assert '<pre><code>' not in html and 'i=0' not in html
+    assert '<svg' in html and '初始化' in html
 
 def test_component_planner_decision_table():
     from meetingbro.reports.dense_long import plan_components
     report={'sections':[{'title':'決策與待辦','lead':'決定下星期上線，負責人係阿明'}]}
     planned=plan_components(report)
     assert 'decision_table' in planned['sections'][0]['components']
-    assert planned['sections'][0]['table']['headers']
+    assert 'table' not in planned['sections'][0]
+    assert '待確認' not in render_html(planned)
+    report['sections'][0]['bullets'] = ['上線：阿明', '驗收：小林']
+    assert plan_components(report)['sections'][0]['table']['rows'] == [['上線', '阿明'], ['驗收', '小林']]
 
 def test_prompt_requires_diverse_elements():
     from meetingbro.reports.dense_long import PROMPT

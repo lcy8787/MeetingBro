@@ -115,16 +115,6 @@ export interface SummaryReportV2 {
   warnings: string[];
 }
 
-export function isCompletedLessonReport(
-  report: ReportRevision, kind?: SummaryKind | null, endedAt?: string | null, jobCreatedAt?: string,
-): boolean {
-  if (kind !== "lesson" || !endedAt || report.report_type !== "meeting"
-      || report.document.schema_version !== "2.0" || report.document.summary_kind !== "lesson") return false;
-  const ended = Date.parse(endedAt);
-  const ready = jobCreatedAt ? Math.min(ended, Date.parse(jobCreatedAt)) : ended;
-  return Date.parse(report.created_at) >= ready;
-}
-
 export function reportTitle(doc: ReportDocument | SummaryReportV2): string {
   return doc.schema_version === "2.0" ? doc.meta.title : doc.title;
 }

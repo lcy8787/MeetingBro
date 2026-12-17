@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi import HTTPException
 
+from summary_fixtures import summary_response
 from meetingbro.reports.generator import ReportGenerationError, _chunks, generate_report
 from meetingbro.schemas import TranscriptSegment
 from meetingbro.storage.db import Storage
@@ -71,14 +72,14 @@ def test_report_endpoint_persists_new_revisions_and_handles_missing_transcript(t
             await generate_meeting_report('m')
         assert unconfigured.value.status_code == 503
         assert storage.list_report_revisions('m') == []
-        client = Client(json.dumps({'blocks': [{'type': 'bullet', 'text': 'Sales: 12 units', 'source_segment_ids': ['s']}]}))
+        client = Client(json.dumps(summary_response('Sales: 12 units')))
         monkeypatch.setattr(OpenAICompatibleClient, 'from_env', classmethod(lambda cls: client))
         first = await generate_meeting_report('m')
         second = await generate_meeting_report('m')
         assert {first.revision, second.revision} == {1, 2}
         listing = await list_reports('m')
         assert [r.revision for r in listing] == [1, 2]
-        assert listing[0].document.sections[0].blocks[0].source_segment_ids == ['s']
+        assert listing[0].document.cited_ids() == {'s'}
     asyncio.run(exercise())
     storage.close()
 
@@ -90,7 +91,7 @@ def test_invalid_reports_never_trigger_hidden_paid_repairs():
     assert len(client.calls) == 1 and doc.generation_method == 'llm'
     assert doc.sections[0].title == '2026年' and doc.sections[0].layout_type == 'timeline'
     assert client.calls[0]['response_schema']['properties']['schema_version']['const'] == '2.0'
-    assert client.calls[0]['response_schema']['$defs']['Part']['properties']['blocks']['maxItems'] == 6
+    assert client.calls[0]['response_schema']['$defs']['Part']['properties']['blocks']['maxItems'] == 8
     invalid = json.dumps({'blocks': [{'type': 'timeline', 'title': '2027年', 'text': '2027年開始', 'source_segment_ids': ['s']}]}, ensure_ascii=False)
     for payload in (invalid, 'not JSON', ''):
         client = Client(payload)
@@ -123,12 +124,12 @@ def test_openrouter_report_endpoint_uses_configured_remote_client(tmp_path, monk
     main.app.state.storage = storage
     main.app.state.report_locks = {}
     main.app.state.inference_coordinator = InferenceCoordinator()
-    client = Client(json.dumps({'blocks':[{'type':'conclusion','text':'12 units','source_segment_ids':['s']}]}))
+    client = Client(json.dumps(summary_response('12 units')))
     monkeypatch.setenv('MEETINGBRO_LLM_BASE_URL', 'https://openrouter.ai/api/v1')
     monkeypatch.setattr(main.OpenAICompatibleClient, 'from_env', classmethod(lambda cls: client))
     report = asyncio.run(main.generate_meeting_report('m'))
     assert client.calls and report.document.generation_method == 'llm'
-    assert storage.list_report_revisions('m')[0].document.sections[0].blocks[0].text == '12 units'
+    assert storage.list_report_revisions('m')[0].document.parts[0].blocks[0].body == '12 units'
     storage.close()
 
 

@@ -1,5 +1,6 @@
 """Readable, inert Markdown for report blocks."""
 from html import escape
+from .editorial import clean_titles
 from .v2_render import LESSON_LABELS
 from .v2_schema import SummaryReportV2
 
@@ -20,6 +21,7 @@ def table(headers, rows):
 
 def block_markdown(b, language='zh'):
     lines = [f'### {md(b.title)}'] if b.title else []
+    if b.context: lines.append(md(b.context))
     t = b.type
     if t == 'notice_board':
         lines += [f'- **{md(x.badge)} · {md(x.title)}** — {md(x.detail)}' + (f' · **{md(x.deadline_or_meta)}**' if x.deadline_or_meta else '') for x in b.items]
@@ -54,9 +56,6 @@ def block_markdown(b, language='zh'):
         if b.footnote: lines.append(md(b.footnote))
     elif t == 'callout_quote':
         lines.append(f'> **{md(b.label)} · {md(b.headline)}**\n>\n> {md(b.body)}')
-    elif t == 'flashcard_qa':
-        for x in b.cards:
-            lines.append(f'<details><summary>{escape(x.tag + " · " if x.tag else "")}{escape(x.question)}</summary>\n\n' + '\n\n'.join(md(v) for v in (x.hint, x.answer, x.detail_note) if v) + '\n\n</details>')
     elif t == 'visual_diagram':
         if b.diagram_kind == 'hierarchy_tree':
             def walk(node, depth=0):
@@ -95,8 +94,8 @@ def block_markdown(b, language='zh'):
                 lines.append(f'**{hint_label}** · {md(step.hint)}')
     elif t == 'action_checklist':
         lines += [f'- [{"x" if x.checked else " "}] {md(x.task)}' + (f' · {md(x.owner)}' if x.owner else '') + (f' · {md(x.due)}' if x.due else '') for x in b.items]
+    if b.insight: lines.append(md(b.insight))
     if b.source_refs:
-        lines.append(md(b.citation_note(language)))
         citations = [f'> {md(ref.timestamp_label)} · {md(ref.segment_id)}' +
                      (f' — {md(ref.quote)}' if ref.quote else '') for ref in b.source_refs]
         lines.append('<details><summary>逐字稿來源 / Transcript sources</summary>\n\n' +
@@ -105,11 +104,11 @@ def block_markdown(b, language='zh'):
 
 
 def report_markdown(doc: SummaryReportV2):
+    doc = clean_titles(doc)
     lines = [f'# {md(doc.meta.title)}', md(doc.meta.category), md(doc.meta.lead)]
     lines += [f'- **{md(x.label)}**: {md(x.value)}' for x in doc.meta.tags]
     hero = doc.meta.hero_callout
     if hero: lines += [f'> **{md(hero.label)} · {md(hero.headline)}**\n>\n> {md(hero.body)}']
-    lines += [md(w) for w in doc.warnings]
     for part in doc.parts:
         lines += [f'## PART {part.part_number:02d} · {md(part.part_title)}', md(part.part_subtitle)]
         lines += [block_markdown(b, doc.language) for b in part.blocks]

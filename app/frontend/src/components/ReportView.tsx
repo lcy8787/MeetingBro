@@ -5,22 +5,16 @@ import type { ReportDocument, ReportRevision, TranscriptSegment } from "../types
 import { blockText, Evidence, ReportBlockView as Block } from "./reportComponents";
 import "../reportEditorial.css";
 import { ReportV2Frame } from "./ReportV2Frame";
-import { LessonExercises } from "./LessonExercises";
 import { ReportSectionContent } from "./reportLayout";
 
 interface Props {
   report: ReportRevision;
   transcript: TranscriptSegment[];
-  lesson?: boolean;
 }
 
 export function ReportView(props: Props) {
   return props.report.document.schema_version === "2.0"
-    ? <>
-        <ReportV2Frame key={`${props.report.report_id}-${props.report.revision}`} report={props.report} />
-        {props.lesson && <LessonExercises key={`${props.report.report_id}/${props.report.revision}`}
-          report={props.report} parts={props.report.document.parts} />}
-      </>
+    ? <ReportV2Frame key={`${props.report.report_id}-${props.report.revision}`} report={props.report} />
     : <LegacyReportView {...props} document={props.report.document} />;
 }
 
@@ -45,9 +39,8 @@ function LegacyReportView({ report, transcript, document: doc }: Props & { docum
       <h2>{doc.title}</h2>
       {doc.executive_summary && <><p className="report-hero__summary">{doc.executive_summary}</p><Evidence ids={doc.executive_summary_source_segment_ids} sources={sources} /></>}
       <div className="report-meta">{t("Generated from transcript")} · {new Date(report.created_at).toLocaleString()}</div>
-      {doc.warnings.map((warning, i) => <p className="report-warning" role="status" key={i}>{t(warning)}</p>)}
       <div className="report-controls">
-        <button type="button" onClick={() => void copy([doc.title, doc.executive_summary, ...doc.warnings, ...doc.takeaways.map(blockText), ...doc.sections.map((_, i) => sectionText(i))].filter(Boolean).join("\n\n"))}>{t("Copy report")}</button>
+        <button type="button" onClick={() => void copy([doc.title, doc.executive_summary, ...doc.takeaways.map(blockText), ...doc.sections.map((_, i) => sectionText(i))].filter(Boolean).join("\n\n"))}>{t("Copy report")}</button>
         <span role="status" aria-live="polite">{message}</span>
       </div>
       {doc.takeaways.length > 0 && <div className="report-grid">{doc.takeaways.map((block, i) => <Block key={`${report.revision}-takeaway-${i}`} block={block} sources={sources} />)}</div>}

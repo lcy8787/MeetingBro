@@ -1,12 +1,4 @@
-
 (() => {
-  const all = () => [...document.querySelectorAll('[data-expandable]')];
-  document.querySelector('[data-expand]').addEventListener('click', () => all().forEach(x => x.open = true));
-  document.querySelector('[data-collapse]').addEventListener('click', () => all().forEach(x => x.open = false));
-  document.querySelector('[data-print]').addEventListener('click', () => window.print());
-  let before = [];
-  window.addEventListener('beforeprint', () => { before = all().map(x => x.open); all().forEach(x => x.open = true); });
-  window.addEventListener('afterprint', () => { all().forEach((x, i) => x.open = before[i] ?? false); });
   document.querySelectorAll('[data-lesson]').forEach(lesson => {
     const tablist = lesson.querySelector('[data-lesson-tabs]');
     if (tablist) {
@@ -61,6 +53,15 @@
       if (controls) controls.hidden = false;
     }
   });
+  if (parent !== window) {
+    document.querySelectorAll('.recording-line a').forEach(link => {
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        const section = document.getElementById(link.hash.slice(1));
+        if (section) parent.postMessage({type:'meetingbro-report-chapter', offset:section.offsetTop}, '*');
+      });
+    });
+  }
   const key = document.querySelector('main').dataset.reportKey;
   document.querySelectorAll('[data-action]').forEach(input => {
     const id = key + ':' + input.dataset.action;

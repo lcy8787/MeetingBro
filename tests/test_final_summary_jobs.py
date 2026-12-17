@@ -2,6 +2,7 @@ import asyncio
 import threading
 from datetime import datetime, timezone
 
+from summary_fixtures import summary_response
 from meetingbro.jobs.final_summary import FinalSummaryWorker
 from meetingbro.schemas import TranscriptSegment
 from meetingbro.storage.db import Storage
@@ -294,9 +295,7 @@ def test_final_job_atomically_saves_interactive_report_from_provider(tmp_path, m
     from meetingbro.jobs import final_summary
     class Client:
         def chat(self, **kwargs):
-            return json.dumps({'blocks':[{'type':'concept','title':'Agreed action','text':'An action was agreed.',
-                'source_segment_ids':['segment'], 'options':[{'label':'Action','text':'A transcript with an agreed action.',
-                                                             'source_segment_ids':['segment']}]}]})
+            return json.dumps(summary_response('An action was agreed.', title='Agreed action'))
     monkeypatch.setattr(final_summary.OpenAICompatibleClient, 'from_env', classmethod(lambda cls: Client()))
     async def run():
         storage = Storage(tmp_path / 'rich.sqlite'); add_meeting(storage)
@@ -306,7 +305,8 @@ def test_final_job_atomically_saves_interactive_report_from_provider(tmp_path, m
             await wait_for_status(storage, 'succeeded')
             report = storage.list_report_revisions('meeting')[-1]
             assert report.report_type == 'meeting'
-            assert report.document.sections[0].blocks[0].options[0].label == 'Action'
+            assert report.document.parts[0].blocks[0].body == 'An action was agreed.'
+            assert storage.get_meeting('meeting')['summary_kind'] == 'meeting'
             storage.delete_meeting('meeting')
             assert storage.list_report_revisions('meeting') == []
             assert storage.get_final_summary_job('meeting') is None
@@ -325,7 +325,7 @@ def test_report_only_final_job_calls_model_once_and_exports_summary(tmp_path, mo
         calls = 0
         def chat(self, **kwargs):
             self.calls += 1
-            return json.dumps({'blocks': [{'type': 'conclusion', 'text': 'An action was agreed.', 'source_segment_ids': ['segment']}]})
+            return json.dumps(summary_response('An action was agreed.'))
     client = Client()
     monkeypatch.setattr(final_summary.OpenAICompatibleClient, 'from_env', classmethod(lambda cls: client))
     def unused_factory(): raise AssertionError('Do not generate a second paid summary')
@@ -391,8 +391,8 @@ def test_stop_generates_one_final_report_after_flushing_transcript_even_with_liv
         def chat(self, **kwargs):
             self.calls += 1
             evidence = json.loads(kwargs['user'])['transcript']
-            assert [item['text'] for item in evidence] == ['Final tail discussed.']
-            return json.dumps({'blocks': [{'text': 'Final tail discussed.', 'source_segment_ids': [evidence[0]['id']]}]})
+            assert evidence == [[1, 'Final tail discussed.']]
+            return json.dumps(summary_response('Final tail discussed.'))
     client = Client()
     monkeypatch.setattr(final_summary.OpenAICompatibleClient, 'from_env', classmethod(lambda cls: client))
     async def run():

@@ -1,3 +1,4 @@
+import { Select } from "./Select";
 import { useMemo, useState } from "react";
 import { t, uiLocale } from "../i18n";
 import type { Note, SummarySnapshot } from "../types";
@@ -51,10 +52,10 @@ export function MeetingTools({ snapshots, notes, onRefresh, onSave, refreshing, 
     <div className="meeting-tools-body">
       <label className="meeting-tools-picker">
         <span>{t("View")}</span>
-        <select value={tab} onChange={e => setTab(e.target.value as typeof tab)}>
+        <Select value={tab} onValueChange={value => setTab(value as typeof tab)}>
           <option value="notes">{t("Notes")}</option>
           {Object.entries(summaryLabels).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
-        </select>
+        </Select>
       </label>
       {tab === "notes" ? <>
         {chapters.length > 0 && <section><h3>{t("Chapters")}</h3><ol>{chapters.map((item, i) =>

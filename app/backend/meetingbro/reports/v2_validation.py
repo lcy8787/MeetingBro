@@ -4,6 +4,7 @@ import logging
 import re
 import xml.etree.ElementTree as ET
 from pydantic import ValidationError
+from .editorial import clean_titles
 from .errors import ReportValidationError, validation_at
 from .v2_schema import SummaryReportV2, BLOCK_ADAPTER, LayeredExample, SourceRef, fallback_block
 
@@ -67,7 +68,7 @@ def _ground_polynomial(block, evidence):
 
 def is_practice_type(block_type):
     return isinstance(block_type, str) and any(
-        name in block_type.casefold() for name in ('flashcard', 'quiz', 'exercise')
+        name in block_type.casefold() for name in ('flashcard', 'quiz', 'exercise', 'practice', 'recall_prompt')
     )
 
 
@@ -106,10 +107,8 @@ def validate_v2(payload, chunk, metadata, language, validate_text, *, strict_sou
     for part in raw['parts']:
         if not isinstance(part, dict) or not isinstance(part.get('blocks'), list):
             raise ValueError('Expected chapter with blocks')
-        if strict_sources:
-            kept = [b for b in part['blocks']
-                    if not isinstance(b, dict) or not is_practice_type(b.get('type'))]
-            part['blocks'] = kept
+        part['blocks'] = [b for b in part['blocks']
+                          if not isinstance(b, dict) or not is_practice_type(b.get('type'))]
         formatted = []
         for block in part['blocks']:
             kind = block.get('type') if isinstance(block, dict) else None
@@ -179,6 +178,18 @@ def validate_v2(payload, chunk, metadata, language, validate_text, *, strict_sou
                     for ref in block.source_refs:
                         cited_text[ref.segment_id] = cited_text.get(ref.segment_id, '') + ' ' + ref.quote
                 try:
+                    # An unsupported number in optional commentary should not erase
+                    # the independently verified table, plot or timeline below it.
+                    for field in ('context', 'insight'):
+                        if not getattr(block, field):
+                            continue
+                        try:
+                            validate_text(getattr(block, field), ids, cited_text)
+                        except ReportValidationError as exc:
+                            if exc.code != 'unsupported_report_claim':
+                                raise
+                            setattr(block, field, '')
+                            omitted.append(f'{path}.{field}')
                     # Validate fields separately: joining adjacent labels can create a new spoken number.
                     for claim in content_text(block.model_dump()):
                         validate_text(claim, ids, cited_text)
@@ -262,7 +273,10 @@ def validate_v2(payload, chunk, metadata, language, validate_text, *, strict_sou
         doc.warnings.append({'zh': '部分視覺區塊格式不完整，已保留文字及來源。',
                              'en': 'Some visual blocks were displayed as sourced text because their format was incomplete.',
                              'de': 'Einige unvollständige visuelle Blöcke werden als Text mit Quellen angezeigt.'}[language])
-    return doc
+    result = clean_titles(doc)
+    if not result.parts:
+        raise ReportValidationError('No summary content', code='invalid_report_structure', location='parts')
+    return result
 
 
 def completed_blocks_prefix(text):

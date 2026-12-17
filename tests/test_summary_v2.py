@@ -55,7 +55,7 @@ def scene(name):
                 dict(symbol_or_term='/θ/', category_tag='清輔音', definition='舌尖輕觸上齒，送氣', examples=['think', 'bath']),
                 dict(symbol_or_term='/æ/', category_tag='元音', definition='元音', examples=['cat'])]),
             dict(type='correction_diff', title='病句修改', cases=[dict(error_type_badge='主謂一致', wrong_text='He go to school.', error_highlight='go', right_text='He goes to school.', fix_highlight='goes', explanation='主詞是第三人稱單數。')]),
-            dict(type='flashcard_qa', title='自測', cards=[dict(tag='語法', question='為何使用 goes？', hint='主詞', answer='主詞是第三人稱單數。', detail_note='He goes to school.')]),
+            dict(type='callout_quote', label='', headline='主謂一致', body='主詞是第三人稱單數。', variant='neutral'),
             dict(type='data_table', title='發音對照', headers=['音標', '類別'], rows=[['/θ/', '清輔音'], ['/æ/', '元音']]),
         ]
         title, theme = '英語語法與 IPA 課堂', 'jade_teal'
@@ -73,7 +73,7 @@ def scene(name):
             dict(type='visual_diagram', title='準備架構', diagram_kind='hierarchy_tree', root_node=dict(label='準備', children=[
                 dict(label='內容', children=[dict(label='閱讀題目')]), dict(label='表達', note='清楚表達')])),
             dict(type='action_checklist', title='備考核對', items=[dict(id='practice', task='練習', owner='小明', due='星期五')]),
-            dict(type='flashcard_qa', title='複習', cards=[dict(question='應避免甚麼？', answer='避免照稿朗讀。')]),
+            dict(type='callout_quote', label='', headline='展示技巧', body='避免照稿朗讀。', variant='neutral'),
         ]
         title, theme = '口頭展示備考指南', 'indigo_violet'
     for block in blocks:
@@ -135,7 +135,7 @@ def test_scene_generation_storage_html_and_markdown(name, tmp_path):
     storage.close()
 
 
-def test_schema_and_all_fifteen_variants():
+def test_schema_and_summary_variants():
     Draft202012Validator.check_schema(SCHEMA)
     variants = set()
     for name in ['seminar_debate', 'language_drill', 'exam_prep']:
@@ -143,7 +143,8 @@ def test_schema_and_all_fifteen_variants():
         Draft202012Validator(SummaryReportV2.model_json_schema()).validate(payload)
         for block in payload['parts'][0]['blocks']:
             variants.add(BLOCK_ADAPTER.validate_python(block).type)
-    assert len(variants) == 15
+    assert len(variants) == 14
+    assert 'Flashcard' not in json.dumps(SCHEMA)
     # Strict provider output uses every declared field, but model input can omit defaults.
     def check(node):
         if isinstance(node, dict):
@@ -214,8 +215,8 @@ def test_xss_text_and_svg_in_both_exporters(tmp_path):
     payload, segment = scene('exam_prep')
     evil = '</summary><script>alert(1)</script><img src=x onerror=alert(1)>'
     payload['meta']['title'] = evil
-    payload['parts'][0]['blocks'][4]['cards'][0]['question'] = evil
-    payload['parts'][0]['blocks'][4]['cards'][0]['answer'] = '[click](javascript:alert(1))'
+    payload['parts'][0]['blocks'][4]['headline'] = evil
+    payload['parts'][0]['blocks'][4]['body'] = '[click](javascript:alert(1))'
     payload['parts'][0]['blocks'].append(dict(type='visual_diagram', diagram_kind='inline_svg',
         svg_markup='<svg viewBox="0 0 100 100"><script>alert(1)</script><text x="10" y="20">safe</text></svg>'))
     doc = SummaryReportV2.model_validate(payload)
@@ -373,7 +374,7 @@ def test_quote_mismatch_is_local_to_the_citation_across_history_and_exports(tmp_
         note = rubric.citation_note('zh')
         assert '12:05' in note and all(not b.citation_note('zh') for b in report.parts[0].blocks[1:])
         for output in [render_report(saved, [segment]), report_markdown(report)]:
-            assert output.count(note) == 1 and bad_quote not in output and '40%' in output
+            assert note not in output and bad_quote not in output and '40%' in output
         assert bad_quote not in report.model_dump_json()
         assert 'quote_mismatch' not in json.dumps(SCHEMA)
     finally:

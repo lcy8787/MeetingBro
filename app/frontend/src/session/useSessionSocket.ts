@@ -9,7 +9,6 @@ import type {
   SessionEvent,
   SessionStatePayload,
   SessionState,
-  SummaryKind,
   SummarySnapshot,
   SummaryType,
   TranscriptSegment,
@@ -73,7 +72,6 @@ export interface SaveNoteInput {
 export interface SessionOptions {
   enabled?: boolean;
   source?: string;           // "mic" | "loopback" | "system" | "mixed"
-  summaryKind?: SummaryKind;
   summaryLanguage?: string;  // "en" | "zh" | "de"
   speechLanguage?: string;   // "auto" | "en" | "zh" | "de"
   subtitleLanguage?: string; // "off" | "en" | "zh" | "de"
@@ -156,7 +154,6 @@ export function useSessionSocket(options: SessionOptions = {}): SessionView {
   const enabled = options.enabled ?? true;
   const source = options.source ?? "loopback";
   const summaryLanguage = options.summaryLanguage ?? "zh";
-  const summaryKind = options.summaryKind;
   const speechLanguage = options.speechLanguage ?? "auto";
   const subtitleLanguage = options.subtitleLanguage ?? "off";
   const runtimeProfile = options.runtimeProfile ?? "balanced";
@@ -468,7 +465,6 @@ export function useSessionSocket(options: SessionOptions = {}): SessionView {
     setState("starting");
 
     const params = new URLSearchParams({ source, summary_language: summaryLanguage, runtime_profile: runtimeProfile });
-    if (summaryKind) params.set("summary_kind", summaryKind);
     if (speechLanguage !== "auto") params.set("forced_language", speechLanguage);
     if (audioDevice) params.set("audio_device", audioDevice);
     if (loopbackDevice) params.set("loopback_device", loopbackDevice);

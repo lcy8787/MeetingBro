@@ -11,6 +11,7 @@ from ..schemas import ReportBlock, ReportRevision, TranscriptSegment
 from ..report_contracts import CHART_TYPES, GRAPH_TYPES, MATRIX_TYPES, TABLE_TYPES, component_kind
 from .visual_html import chart, graph, matrix, visual_text
 from .design import validate_layout
+from .editorial import reader_text
 
 _STYLE = """
 :root{color-scheme:dark;--bg:#101813;--surface:#1c2720;--raised:#25352d;--text:#e6eee8;--muted:#9cafa2;--accent:#4cc9aa;--border:#33463b}
@@ -214,17 +215,26 @@ def write_standalone_report(path: Path, report: ReportRevision, transcript: Sequ
                         f'<details open><summary>Show or hide section / 展開或收合章節</summary>'
                         f'<div id="content-{i}">{cards}</div></details></section>')
     takeaways = ''.join(_block(block, sources, f'takeaway-{i}') for i, block in enumerate(doc.takeaways))
-    warnings = ''.join(f'<p class="warning">{escape(w)}</p>' for w in doc.warnings)
+    title = reader_text(doc.title) or 'Meeting report'
+    lead = reader_text(doc.executive_summary)
+    # Legacy recordings can have holes in the audio coverage. Preserve the
+    # actual time ranges in a footer without exposing technical failure codes.
+    def clock(seconds):
+        minutes, seconds = divmod(max(0, int(seconds)), 60)
+        return f'{minutes:02d}:{seconds:02d}'
+
+    gaps = [f'{clock(g.start_time)}–{clock(g.end_time)}' for g in doc.missing_parts if g.end_time > g.start_time]
+    footer = f'<footer class="muted">部分摘要 · 未涵蓋時段 {"、".join(gaps)}</footer>' if gaps else ''
     copies = ''.join(f'<template id="copy-{i}">{escape(text)}</template>' for i, text in enumerate(copy_sections, 1))
-    full_copy = '\n\n'.join(filter(None, [doc.title, doc.executive_summary, *doc.warnings, *(_block_text(block) for block in doc.takeaways), *copy_sections]))
+    full_copy = '\n\n'.join(filter(None, [title, lead, *(_block_text(block) for block in doc.takeaways), *copy_sections]))
     copies += f'<template id="copy-full">{escape(full_copy)}</template>'
     script_hash = base64.b64encode(hashlib.sha256(_SCRIPT.encode('utf-8')).digest()).decode('ascii')
     html = f'''<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{script_hash}'">
-<title>{escape(doc.title or 'Meeting report')}</title><style>{_STYLE}</style></head><body><main id="report" class="report-view"><header id="top">
-<div class="eyebrow">MEETING REPORT / 會議報告</div><h1>{escape(doc.title or 'Meeting report')}</h1><p>{escape(doc.executive_summary)}</p>{_evidence(doc.executive_summary_source_segment_ids, sources)}
-<p class="muted">Revision / 版本 {report.revision}</p>{warnings}<div class="controls"><button type="button" data-copy="copy-full">Copy report / 複製報告</button><span id="copy-status" role="status"></span></div>
+<title>{escape(title)}</title><style>{_STYLE}</style></head><body><main id="report" class="report-view"><header id="top">
+<div class="eyebrow">MEETING REPORT / 會議報告</div><h1>{escape(title)}</h1><p>{escape(lead)}</p>{_evidence(doc.executive_summary_source_segment_ids, sources)}
+<div class="controls"><button type="button" data-copy="copy-full">Copy report / 複製報告</button><span id="copy-status" role="status"></span></div>
 <div class="grid">{takeaways}</div></header><nav id="toc" aria-label="Report contents / 報告目錄">{nav}</nav>
 
-<div id="report-content">{''.join(sections)}</div><a class="top" href="#top">Back to top / 回到頂部</a>{copies}</main><script>{_SCRIPT}</script></body></html>'''
+<div id="report-content">{''.join(sections)}</div>{footer}<a class="top" href="#top">Back to top / 回到頂部</a>{copies}</main><script>{_SCRIPT}</script></body></html>'''
     path.write_text(html, encoding='utf-8')

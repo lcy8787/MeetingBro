@@ -13,7 +13,7 @@ from meetingbro.reports.dense_long import write_report
 p=argparse.ArgumentParser()
 p.add_argument('transcript')
 p.add_argument('-o','--output',default='dense-report.html')
-p.add_argument('--title',default='會議密集長報告')
+p.add_argument('--title',default='錄音摘要')
 p.add_argument('--model',default=None)
 p.add_argument('--offline',action='store_true',help='Do not call LLM even if OPENROUTER_API_KEY exists')
 a=p.parse_args()

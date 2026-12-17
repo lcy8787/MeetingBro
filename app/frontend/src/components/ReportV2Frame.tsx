@@ -10,29 +10,34 @@ export function ReportV2Frame({ report }: { report: ReportRevision }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(900);
   const [loaded, setLoaded] = useState(false);
-  const [frameUrl, setFrameUrl] = useState<string>();
+  const [html, setHtml] = useState<string>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    let url: string | undefined;
     setLoaded(false);
     setFailed(false);
-    setFrameUrl(undefined);
+    setHtml(undefined);
     fetchReportHtml(report, controller.signal).then((content) => {
       if (controller.signal.aborted) return;
-      url = URL.createObjectURL(new Blob([content], { type: "text/html;charset=utf-8" }));
-      setFrameUrl(url);
+      setHtml(content);
     }).catch(() => {
       if (!controller.signal.aborted) setFailed(true);
     });
-    return () => {
-      controller.abort();
-      if (url) URL.revokeObjectURL(url);
-    };
+    return () => controller.abort();
   }, [report]);
   useEffect(() => {
     function receive(event: MessageEvent) {
-      if (event.source !== frame.current?.contentWindow || event.data?.type !== "meetingbro-report-height") return;
+      const iframe = frame.current;
+      if (!iframe || event.source !== iframe.contentWindow) return;
+      if (event.data?.type === "meetingbro-report-chapter") {
+        const offset = event.data.offset;
+        const pane = iframe.closest(".mb-scroll, .history__detail");
+        if (pane && Number.isFinite(offset) && offset >= 0 && offset <= iframe.clientHeight) {
+          pane.scrollBy({ top: iframe.getBoundingClientRect().top - pane.getBoundingClientRect().top + offset - 16 });
+        }
+        return;
+      }
+      if (event.data?.type !== "meetingbro-report-height") return;
       const value = event.data.height;
       if (typeof value === "number" && Number.isFinite(value)) {
         setHeight(Math.max(300, Math.min(200000, value)));
@@ -44,7 +49,7 @@ export function ReportV2Frame({ report }: { report: ReportRevision }) {
   }, []);
   return <div className="report-v2-host">
     {!loaded && <p role="status">{t(failed ? "Could not load the report." : "Loading report…")}</p>}
-    {frameUrl && <iframe ref={frame} title={reportTitle(report.document)} src={frameUrl}
-      sandbox="allow-scripts allow-modals" style={{ width: "100%", height, maxHeight: "82vh", minHeight: 420, border: 0, display: "block", borderRadius: 16 }} />}
+    {html && <iframe ref={frame} title={reportTitle(report.document)} srcDoc={html} onLoad={() => setLoaded(true)}
+      sandbox="allow-scripts" style={{ width: "100%", height, border: 0, display: "block", borderRadius: 16 }} />}
   </div>;
 }

@@ -66,17 +66,12 @@ def test_v2_offline_browser_interactions_print_and_sandbox(tmp_path):
                 for name, path in paths.items():
                     await visit(path)
                     assert await cdp.evaluate("document.querySelectorAll('[data-block-type]').length >= 5")
-                    assert await cdp.evaluate("getComputedStyle(document.body).backgroundColor") in ['rgba(0, 0, 0, 0)', 'rgb(16, 22, 19)']
-                    assert await cdp.evaluate("getComputedStyle(document.documentElement).backgroundColor") == 'rgb(16, 22, 19)'
-                    assert await cdp.evaluate("getComputedStyle(document.querySelector('.block')).backgroundColor") == 'rgb(25, 33, 28)'
+                    assert await cdp.evaluate("getComputedStyle(document.querySelector('.module')).backgroundColor") in ['rgb(25, 33, 28)', 'rgb(255, 255, 255)']
                     await cdp.call('Emulation.setEmulatedMedia', {'media': 'print'})
                     assert await cdp.evaluate("getComputedStyle(document.body).backgroundColor") == 'rgb(255, 255, 255)'
                     await cdp.call('Emulation.setEmulatedMedia', {'media': 'screen'})
-                    assert await cdp.evaluate("document.querySelector('nav a').click();location.hash") == '#chapter-0'
-                    assert await cdp.evaluate("document.querySelector('[data-expand]').click();[...document.querySelectorAll('[data-expandable]')].every(x=>x.open)")
-                    assert await cdp.evaluate("document.querySelector('[data-collapse]').click();[...document.querySelectorAll('[data-expandable]')].every(x=>!x.open)")
+                    assert await cdp.evaluate("!document.querySelector('.toolbar, details, .flashcard, nav')")
                     if name == 'language_drill':
-                        assert await cdp.evaluate("document.querySelector('.flashcard summary').click();document.querySelector('.flashcard').open")
                         assert await cdp.evaluate("document.querySelector('.wrong del').textContent") == 'go'
                         assert await cdp.evaluate("document.querySelector('.right mark').textContent") == 'goes'
                     if name == 'exam_prep':
@@ -84,8 +79,6 @@ def test_v2_offline_browser_interactions_print_and_sandbox(tmp_path):
                         await visit(path)
                         assert await cdp.evaluate("document.querySelector('[data-action]').checked")
                         assert await cdp.evaluate("document.querySelector('.bar span').style.width") == '40%'
-                        assert await cdp.evaluate("document.querySelector('[data-collapse]').click();dispatchEvent(new Event('beforeprint'));[...document.querySelectorAll('[data-expandable]')].every(x=>x.open)")
-                        assert await cdp.evaluate("dispatchEvent(new Event('afterprint'));[...document.querySelectorAll('[data-expandable]')].every(x=>!x.open)")
                         pdf = await cdp.call('Page.printToPDF', {'printBackground': True, 'preferCSSPageSize': True})
                         data = base64.b64decode(pdf['data'])
                         assert data.startswith(b'%PDF') and len(data) > 10000

@@ -19,6 +19,8 @@ class SourceRef(Data):
 
 class Block(Data):
     title: str = ''
+    context: str = ''
+    insight: str = ''
     source_refs: list[SourceRef] = Field(default_factory=list, max_length=64)
 
 

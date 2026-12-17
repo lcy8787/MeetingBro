@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from jsonschema import Draft202012Validator, ValidationError as SchemaError
 import pytest
 
+from summary_fixtures import summary_response
 from meetingbro.reports.components import BLOCK_SCHEMA, REPORT_SCHEMA, generation_schema
 from meetingbro.reports.generator import ReportGenerationError, generate_report
 from meetingbro.reports.standalone import write_standalone_report
@@ -87,7 +88,7 @@ def test_nonnumeric_metrics_are_repaired_losslessly_without_another_call(tmp_pat
     write_standalone_report(path, ReportRevision(report_id='r', meeting_id='m', report_type='meeting', revision=1,
         document=doc, created_at=datetime.now(timezone.utc)), [segment()])
     html = path.read_text()
-    assert doc.warnings[0] in html and 'Cost overview.' in html
+    assert doc.warnings[0] not in html and 'Cost overview.' in html
     assert 'statistic' not in doc.sections[0].blocks[0].type
 
 
@@ -177,15 +178,15 @@ def test_manual_failure_exposes_safe_location_and_preserves_previous_report(tmp_
     monkeypatch.setattr(main.app.state, 'storage', db, raising=False)
     monkeypatch.setattr(main.app.state, 'report_locks', {}, raising=False)
     monkeypatch.setattr(main.app.state, 'inference_coordinator', InferenceCoordinator(), raising=False)
-    client = Client(payload(block()), payload(block('EditorialText', data=[datum()])))
+    client = Client(summary_response('Cost overview.'), summary_response('Cost overview.', excerpt=99))
     monkeypatch.setattr(main.OpenAICompatibleClient, 'from_env', classmethod(lambda cls: client))
     async def run():
         original = await main.generate_meeting_report('m')
         with pytest.raises(HTTPException) as failure:
             await main.generate_meeting_report('m')
         assert failure.value.status_code == 502
-        assert failure.value.detail['code'] == 'invalid_report_component_data'
-        assert failure.value.detail['location'] == 'parts.0.sections.0.blocks.0.data'
+        assert failure.value.detail['code'] == 'invalid_report_evidence'
+        assert failure.value.detail['location'] == 'parts.0.blocks.0'
         assert db.list_report_revisions('m') == [original]
         assert len(client.calls) == 2
     try:
@@ -199,7 +200,7 @@ def test_background_failure_waits_for_explicit_retry_and_clears_diagnostics(tmp_
     from meetingbro.llm.openai_compatible import OpenAICompatibleClient
     db = Storage(tmp_path / 'jobs.sqlite')
     db.create_meeting('m'); db.insert_segment(segment())
-    client = Client(payload(block('EditorialText', data=[datum()])), payload(block()))
+    client = Client(summary_response('Cost overview.', excerpt=99), summary_response('Cost overview.'))
     monkeypatch.setattr(OpenAICompatibleClient, 'from_env', classmethod(lambda cls: client))
     async def wait(status):
         async with asyncio.timeout(3):
@@ -212,8 +213,8 @@ def test_background_failure_waits_for_explicit_retry_and_clears_diagnostics(tmp_
         try:
             await worker.enqueue('m', 'en')
             job = await wait('failed')
-            assert job['error_code'] == 'invalid_report_component_data'
-            assert job['error_location'] == 'parts.0.sections.0.blocks.0.data'
+            assert job['error_code'] == 'invalid_report_evidence'
+            assert job['error_location'] == 'parts.0.blocks.0'
             assert not db.list_report_revisions('m')
             await asyncio.sleep(.04)
             assert len(client.calls) == 1 and db.get_final_summary_job('m')['attempts'] == 1

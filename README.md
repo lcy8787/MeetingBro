@@ -28,6 +28,7 @@ Platform support: Windows, macOS, and Linux.
 | **Live transcription** | Real-time speech-to-text using Qwen3-ASR, running locally on your machine |
 | **Live subtitles** | Optional translated subtitles for Chinese, English, and German |
 | **Live translation** | Automatic translation between Chinese, English, and German |
+| **Visual summaries** | MeetingBro recognizes meetings and lessons from the transcript. It shows progress and an estimated time while it builds a report. The app and offline HTML share the same timeline, comparison tables, charts and diagrams when the recording supports them. |
 | **Rolling summary** | AI-generated summary of the last 3–5 minutes, refreshes automatically |
 | **Meeting Board** | Cumulative overview: topics, decisions, action items, open questions |
 | **Exportable notes** | Export full transcript, summary, and notes to Markdown files |

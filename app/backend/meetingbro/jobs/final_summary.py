@@ -11,6 +11,8 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Callable
 
+from ..reports.progress import Progress
+from ..reports.scene import infer_summary_kind
 from ..reports.live import update_live_report
 from ..reports.generator import ReportGenerationError, generate_report
 from ..llm.openai_compatible import OpenAICompatibleClient
@@ -106,9 +108,8 @@ class FinalSummaryWorker:
             lock = (self._report_locks.setdefault(job['meeting_id'], asyncio.Lock())
                     if self._report_locks is not None else nullcontext())
             async with lock:
+                progress = Progress(job["meeting_id"])
                 try:
-                    summary_kind = job['summary_kind']
-                    generation_options = {'summary_kind': summary_kind} if summary_kind is not None else {}
                     segments = self.storage.list_segments(job['meeting_id'])
                     if not segments:
                         raise ValueError('Meeting has no saved transcript')
@@ -123,7 +124,9 @@ class FinalSummaryWorker:
                                 raise ReportGenerationError('No summary model is configured', code='model_not_configured')
                             # The interactive document is the final summary. Do not
                             # pay for a second, parallel summary of the same meeting.
-                            return None, generate_report(segments, language=job['language'], client=client, **generation_options)
+                            kind = job['summary_kind'] or infer_summary_kind(segments)
+                            return None, generate_report(segments, language=job['language'], client=client,
+                                                         summary_kind=kind, progress=progress)
                         # An unconfigured provider is a retryable failure, not a successful LLM job.
                         assert summarizer is not None
                         ensure = getattr(summarizer, '_ensure_client', None)
@@ -134,10 +137,11 @@ class FinalSummaryWorker:
                         result = summarizer.finalize_meeting(segments, language=job['language'],
                                                            vocabulary=job['vocabulary'], meeting_memory=previous)
                         client = OpenAICompatibleClient.from_env()
-                        document = generate_report(segments, language=job['language'], client=client, **generation_options) if client else None
+                        document = generate_report(segments, language=job['language'], client=client, summary_kind=job['summary_kind'] or infer_summary_kind(segments), progress=progress) if client else None
                         return result, document
                     result, document = (await self._coordinator.run(finalize) if self._coordinator is not None
                               else await asyncio.to_thread(finalize))
+                    progress.begin("saving")
                     snapshots = _snapshots(job['meeting_id'], job['language'], segments, result) if result is not None else []
                     # Commit the HTML document, snapshots and success status together.
                     report = None
@@ -157,4 +161,6 @@ class FinalSummaryWorker:
                 except Exception as exc:
                     logger.warning('Final summary job failed: %s', exc)
                     self.storage.fail_final_summary_job(job['id'], f'{type(exc).__name__}: {exc}')
+                finally:
+                    progress.close()
             del lock  # The next wait should not keep this meeting's lock alive.
