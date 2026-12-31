@@ -21,6 +21,7 @@ from .relations import compose_item
 from .v2_prompt import SCHEMA, prompt
 from .v2_schema import SummaryReportV2, CoverageGap
 from .v2_validation import completed_blocks_prefix, validate_v2
+from .vtt import format_clock_label
 from .errors import ReportValidationError, structure_location, validation_at
 
 
@@ -49,6 +50,7 @@ _GAP_REASONS = {
     'model_call_budget_exhausted': ('Model-call limit reached', '已達模型請求上限', 'Modellanfragelimit erreicht'),
     'unplanned_transcript_span': ('Interval missing from plan', '大綱未涵蓋此時段', 'Abschnitt fehlt im Plan'),
     'uncited_transcript_span': ('No verified citation from interval', '此時段缺少已核實的引文', 'Kein verifiziertes Zitat für den Abschnitt'),
+    'uncited_sub_span': ('Sub-span missing verified citations', '此時段缺少已核實的子段落引文', 'Unterabschnitt ohne verifizierte Zitate'),
     'unverified_chapter_content': ('Some chapter content could not be verified', '部分章節內容未能核實', 'Teile des Kapitels konnten nicht verifiziert werden'),
     'output_truncated': ('Output limit reached', '回答達到長度上限', 'Ausgabelimit erreicht'),
     'ambiguous_response': ('Multiple answers returned', '回答含多份 JSON', 'Mehrere Antworten erhalten'),
@@ -71,9 +73,6 @@ def _coverage_notice(doc, language):
     labels = {'en': 'Partial summary · Incomplete transcript coverage', 'zh': '部分摘要 · 未完整涵蓋的逐字稿段落',
               'de': 'Teilzusammenfassung · Unvollständig erfasste Transkriptabschnitte'}
     notices = [labels[language]]
-    def clock(seconds):
-        minutes, seconds = divmod(max(0, int(seconds)), 60)
-        return f'{minutes:02d}:{seconds:02d}'
     for gap in doc.missing_parts:
         messages = _GAP_REASONS.get(gap.reason)
         reason = messages[('en', 'zh', 'de').index(language)] if messages else gap.reason
@@ -82,7 +81,7 @@ def _coverage_notice(doc, language):
                         'de': 'Transkriptabschnitt {part}'}[language]
             location = template.format(part=gap.part)
         else:
-            location = f'{clock(gap.start_time)}–{clock(gap.end_time)}'
+            location = f'{format_clock_label(gap.start_time)}–{format_clock_label(gap.end_time)}'
         notices.append(f'{location} ({reason})')
     return ' · '.join(notices)
 
@@ -579,17 +578,22 @@ def _deduplicate(doc: ReportDocument, metadata: dict[str, TranscriptSegment]) ->
 
 
 def generate_report(segments: Sequence[TranscriptSegment], *, language: LanguageCode,
-                    client: ChatClient | None = None, max_model_calls: int | None = None,
-                    summary_kind: Literal['meeting', 'lesson'] | None = None, progress=None) -> ReportDocument | SummaryReportV2:
+                    client: ChatClient | None = None, fast_client: ChatClient | None = None,
+                    max_model_calls: int | None = None,
+                    summary_kind: Literal['meeting', 'lesson'] | None = None, progress=None,
+                    checkpoint_dir=None, resume: bool = True,
+                    hierarchical: bool | None = None) -> ReportDocument | SummaryReportV2:
     if summary_kind is not None:
         if summary_kind not in ('meeting', 'lesson'):
             raise ValueError('Unknown summary kind')
         if client is None:
             raise ReportGenerationError('No summary model is configured. Only the transcript is available.')
         return generate_summary(segments, language=language, language_name=_LANGUAGES[language],
-                                client=client, summary_kind=summary_kind, max_model_calls=max_model_calls,
-                                validate_text=_validate_text, coverage_notice=_coverage_notice,
-                                error_class=ReportGenerationError, progress=progress)
+                                client=client, fast_client=fast_client, summary_kind=summary_kind,
+                                max_model_calls=max_model_calls, validate_text=_validate_text,
+                                coverage_notice=_coverage_notice, error_class=ReportGenerationError,
+                                progress=progress, checkpoint_dir=checkpoint_dir, resume=resume,
+                                hierarchical=hierarchical)
     chunks = _chunks(segments)
     if not chunks:
         raise ValueError('No transcript available for report generation')

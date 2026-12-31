@@ -123,10 +123,63 @@ def _kind(text, end, percent=False):
     return 'percent' if percent or re.match(r'\s*(?:%|％|percent\b|per\s+cent\b)', text[end:], re.I | re.ASCII) else 'number'
 
 
+_TECH_TOKEN_PATTERNS = (
+    # Fenced and inline code spans
+    (re.compile(r'```[\s\S]*?```'), 0),
+    (re.compile(r'`[^`\n]{1,200}`'), 0),
+    # Hex / binary / octal literals
+    (re.compile(r'(?<![A-Za-z0-9_])0[xXbBoO][0-9A-Fa-f_]+(?![A-Za-z0-9_])'), 0),
+    # Array / subscript indexing (e.g. arr[0], dp[1][2])
+    (re.compile(r'(?<=[A-Za-z_\]\)])\[\s*\d+(?:\s*[:+-]\s*\d+)?\s*\]'), 0),
+    # Complexity & powers of 2 / bit widths
+    (re.compile(r'(?<![A-Za-z0-9_])O\(\s*[^)\n]{1,32}\)'), 0),
+    (re.compile(r'(?<![A-Za-z0-9_])2\s*\^\s*(?:\d+|n)(?![A-Za-z0-9_])'), 0),
+    (re.compile(r'(?<![A-Za-z0-9_])(?:(?:[1248]|16|32|64|128|256|512)-bits?|(?:8|16|32|64|128|256)-?bits?)(?![A-Za-z0-9_])', re.I), 0),
+    # Language / protocol / standard versions (e.g. C++17, Python 3.12, HTTP/2, IPv4, UTF-8)
+    (re.compile(
+        r'(?<![A-Za-z0-9_])(?:C\+\+|CPP|ES|HTML|CSS|HTTP/?|IPv|UTF|SHA|MD|TLS|SSL|IEEE|ISO|RFC|OSI|TCP|UDP|AES|RSA|SQL|Python|Java|GCC|x86)[ -]?\d+(?:[.-]\d+)*(?![A-Za-z0-9_])',
+        re.I,
+    ), 0),
+    # Fixed-width / SQL type sizes (e.g. VARCHAR(255), DECIMAL(10, 2), uint32_t)
+    (re.compile(
+        r'(?<![A-Za-z0-9_])(?:u?int(?:8|16|32|64)(?:_t)?|float(?:32|64)|(?:n?var)?char|decimal|numeric|varbinary|bit)\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\)',
+        re.I,
+    ), 0),
+    (re.compile(r'(?<![A-Za-z0-9_])(?:u?int(?:8|16|32|64)(?:_t)?|float(?:32|64))(?![A-Za-z0-9_])', re.I), 0),
+    # Code line references
+    (re.compile(r'(?<![A-Za-z0-9_])(?:Line|Lines|L)\s*\d+(?:\s*[-–~]\s*\d+)?(?![A-Za-z0-9_])'), 0),
+    (re.compile(r'第\s*\d+\s*行'), 0),
+    # Database normal forms & cardinalities
+    (re.compile(r'(?<![A-Za-z0-9_])[1-5]NF(?![A-Za-z0-9_])', re.I), 0),
+    (re.compile(r'(?<![\d.])(?:[01MNmn]\s*:\s*[01MNmn]|[01]\.\.(?:1|\*))(?![\d.])'), 0),
+    # Pure 4+ bit binary strings (excluding decimal powers of 10 like 1000, 10000, 1000000)
+    (re.compile(r'(?<![A-Za-z0-9_.])(?!10+(?![A-Za-z0-9_.]))[01]{4,}(?![A-Za-z0-9_.])'), 0),
+    # Exam / list / item indices
+    (re.compile(r'(?<!\d)\(\s*\d{1,2}\s*\)'), 0),
+    (re.compile(r'_{2,}\s*\(\s*\d{1,2}\s*\)\s*_{2,}'), 0),
+    (re.compile(
+        r'(?<![A-Za-z0-9_])(?:Q|Question|Item|Blank|Step|Part|Unit|Chapter|Lab|Ex|Example|Case|Rule|Fig|Table|Row|Col)\s*#?\d{1,3}(?![A-Za-z0-9_])',
+        re.I,
+    ), 0),
+    (re.compile(r'第\s*[0-9一二三四五六七八九十百]+\s*[題题步部章節节點点項项例行欄栏空段]'), 0),
+    (re.compile(r'單元\s*#?\d{1,3}'), 0),
+    (re.compile(r'空白\s*\(?\d{1,2}\)?'), 0),
+    (re.compile(r'(?m)^\s*\d{1,2}[.)、]\s+'), 0),
+)
+
+
+def mask_technical_tokens(text: str) -> str:
+    """Replace unambiguous code, DB, binary, and item-index tokens with spaces."""
+    masked = text
+    for pattern, _ in _TECH_TOKEN_PATTERNS:
+        masked = pattern.sub(lambda m: ' ' * len(m.group(0)), masked)
+    return masked
+
+
 def number_tokens(text, *, source=False):
     """Return Arabic, Chinese and spoken tokens in equivalent comparable forms."""
     arabic, chinese, spoken = set(), set(), set()
-    masked = text
+    masked = text if source else mask_technical_tokens(text)
     for pattern, category in _VAGUE:
         def vague(match):
             (chinese if re.search(r'[數数]', match.group()) else spoken).add(('range',category))

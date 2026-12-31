@@ -48,7 +48,7 @@ class Client:
 def test_short_summary_uses_one_call_with_no_practice_or_layout_minimum(kind):
     good = block('s', 'Keep the pilot on schedule.')
     good['source_refs'] = [dict(excerpt_id=1)]
-    unwanted = dict(type='flashcard_qa', cards=[dict(question='When?', answer='Soon')])
+    unwanted = dict(type='exercise', cards=[dict(question='When?', answer='Soon')])
     client = Client(lambda evidence: report(good, unwanted))
     doc = generate_report([segment('Keep the pilot on schedule.')], language='en', summary_kind=kind,
                           client=client, max_model_calls=1)
@@ -59,7 +59,14 @@ def test_short_summary_uses_one_call_with_no_practice_or_layout_minimum(kind):
     [(call, _)] = client.calls
     assert call['single_attempt']
     refs = call['response_schema']['$defs']['Part']['properties']['blocks']['items']['anyOf']
-    assert not any('FlashcardQA' in choice['$ref'] for choice in refs)
+    if kind == 'meeting':
+        assert not any('FlashcardQA' in choice['$ref'] for choice in refs)
+        assert any('DecisionChecker' in choice['$ref'] for choice in refs)
+    else:
+        assert any('FlashcardQA' in choice['$ref'] for choice in refs)
+        assert any('QuizChoice' in choice['$ref'] for choice in refs)
+        assert any('StepWalkthrough' in choice['$ref'] for choice in refs)
+        assert any('DecisionChecker' in choice['$ref'] for choice in refs)
 
 
 def test_incomplete_global_plan_cannot_publish_complete_coverage():

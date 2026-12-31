@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import soundfile as sf
+sf = pytest.importorskip("soundfile")
 
 from meetingbro.asr.qwen3_gguf_adapter import Qwen3GGUFAdapter
 

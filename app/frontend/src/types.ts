@@ -105,11 +105,37 @@ export interface ReportDocument {
 export interface SummaryReportV2 {
   summary_kind?: SummaryKind | null;
   schema_version: "2.0";
-  archetype: "lecture_knowledge" | "language_drill" | "exam_prep" | "seminar_debate" | "meeting_decision" | "general_recap";
+  archetype:
+    | "lecture_knowledge"
+    | "language_drill"
+    | "exam_prep"
+    | "seminar_debate"
+    | "meeting_decision"
+    | "general_recap"
+    | "stem_problem_solving"
+    | "concept_safety_lecture"
+    | "lab_exam_admin"
+    | "book_narrative_review"
+    | "policy_stakeholder_talk"
+    | "project_sync_ops"
+    | "programming_tutorial"
+    | "database_systems"
+    | "computer_fundamentals"
+    | "english_exam_prep"
+    | "group_project_sync";
   theme: "ocean_blue" | "jade_teal" | "indigo_violet" | "amber_warm" | "slate_minimal";
   meta: { icon: string; category: string; title: string; lead: string };
   // V2 content is validated and rendered by the shared backend template.
-  parts: { part_id: string; part_number: number; part_title: string; part_subtitle: string }[];
+  parts: {
+    part_id: string;
+    part_number: number;
+    part_title: string;
+    part_subtitle: string;
+    unit_id?: string;
+    unit_index?: number | null;
+    unit_title?: string;
+    time_range?: string;
+  }[];
   generation_method: "llm";
   coverage: "complete" | "partial";
   warnings: string[];

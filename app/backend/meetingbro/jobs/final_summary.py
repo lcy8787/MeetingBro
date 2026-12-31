@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import math
+import os
+from pathlib import Path
 import uuid
 from collections.abc import MutableMapping
 from contextlib import nullcontext
@@ -23,6 +26,23 @@ from ..storage.db import Storage
 from ..summarization.base import Summarizer
 
 logger = logging.getLogger(__name__)
+DEFAULT_CHECKPOINT_DIR = Path(__file__).resolve().parents[3] / "data" / "checkpoints"
+
+
+def _checkpoint_dir() -> Path:
+    env = os.environ.get("MEETINGBRO_CHECKPOINT_DIR", "").strip()
+    return Path(env) if env else DEFAULT_CHECKPOINT_DIR
+
+
+def _report_extra_kwargs() -> dict:
+    extra = {}
+    params = inspect.signature(generate_report).parameters
+    if "fast_client" in params:
+        fast_from_env = getattr(OpenAICompatibleClient, "from_env_fast", None)
+        extra["fast_client"] = fast_from_env() if callable(fast_from_env) else None
+    if "checkpoint_dir" in params:
+        extra["checkpoint_dir"] = _checkpoint_dir()
+    return extra
 
 
 def _snapshots(meeting_id: str, language: str, segments, result: dict) -> list[SummarySnapshot]:
@@ -126,7 +146,7 @@ class FinalSummaryWorker:
                             # pay for a second, parallel summary of the same meeting.
                             kind = job['summary_kind'] or infer_summary_kind(segments)
                             return None, generate_report(segments, language=job['language'], client=client,
-                                                         summary_kind=kind, progress=progress)
+                                                         summary_kind=kind, progress=progress, **_report_extra_kwargs())
                         # An unconfigured provider is a retryable failure, not a successful LLM job.
                         assert summarizer is not None
                         ensure = getattr(summarizer, '_ensure_client', None)
@@ -137,7 +157,7 @@ class FinalSummaryWorker:
                         result = summarizer.finalize_meeting(segments, language=job['language'],
                                                            vocabulary=job['vocabulary'], meeting_memory=previous)
                         client = OpenAICompatibleClient.from_env()
-                        document = generate_report(segments, language=job['language'], client=client, summary_kind=job['summary_kind'] or infer_summary_kind(segments), progress=progress) if client else None
+                        document = generate_report(segments, language=job['language'], client=client, summary_kind=job['summary_kind'] or infer_summary_kind(segments), progress=progress, **_report_extra_kwargs()) if client else None
                         return result, document
                     result, document = (await self._coordinator.run(finalize) if self._coordinator is not None
                               else await asyncio.to_thread(finalize))

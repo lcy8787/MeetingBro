@@ -91,7 +91,7 @@ def test_invalid_reports_never_trigger_hidden_paid_repairs():
     assert len(client.calls) == 1 and doc.generation_method == 'llm'
     assert doc.sections[0].title == '2026年' and doc.sections[0].layout_type == 'timeline'
     assert client.calls[0]['response_schema']['properties']['schema_version']['const'] == '2.0'
-    assert client.calls[0]['response_schema']['$defs']['Part']['properties']['blocks']['maxItems'] == 8
+    assert client.calls[0]['response_schema']['$defs']['Part']['properties']['blocks']['maxItems'] == 20
     invalid = json.dumps({'blocks': [{'type': 'timeline', 'title': '2027年', 'text': '2027年開始', 'source_segment_ids': ['s']}]}, ensure_ascii=False)
     for payload in (invalid, 'not JSON', ''):
         client = Client(payload)

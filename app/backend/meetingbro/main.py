@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -75,7 +76,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "meetingbro.db"
 DEFAULT_EXPORT_ROOT = PROJECT_ROOT / "exports"
+DEFAULT_CHECKPOINT_DIR = PROJECT_ROOT / "data" / "checkpoints"
 MAX_TEXT_IMPORT_BYTES = 256 * 1024
+MAX_SUBTITLE_IMPORT_BYTES = 16 * 1024 * 1024
 TEXT_IMPORT_SEGMENT_CHARS = 8_000
 DEFAULT_DIARIZATION_MODEL = (
     PROJECT_ROOT / "models" / "speaker-embedding" / "3dspeaker_campplus_sv_zh-cn_16k-common.onnx"
@@ -639,6 +642,7 @@ async def get_config() -> dict:
         "llm_configured": llm_configured,
         "llm_key_masked": _mask_secret(llm_key),
         "llm_model": llm_model,
+        "fast_llm_model": os.environ.get("MEETINGBRO_FAST_LLM_MODEL") or None,
         "llm_base_url": os.environ.get("MEETINGBRO_LLM_BASE_URL"),
         "hardware": {
             "label": getattr(app.state, "runtime_hardware_label", "unknown"),
@@ -810,13 +814,15 @@ def _split_import_text(text: str):
 @app.post("/imports/text", response_model=MeetingListItem, status_code=201)
 async def import_text(req: ImportTextRequest) -> MeetingListItem:
     filename = req.filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
-    if "\x00" in filename or len(filename) > 255 or Path(filename).suffix.lower() not in {".txt", ".md"}:
+    suffix = Path(filename).suffix.lower()
+    if "\x00" in filename or len(filename) > 255 or suffix not in {".txt", ".md", ".vtt", ".srt"}:
         raise HTTPException(status_code=422, detail="invalid_text_file_type")
     try:
         byte_count = len(req.text.encode("utf-8"))
     except UnicodeEncodeError as exc:
         raise HTTPException(status_code=422, detail="invalid_text_file_content") from exc
-    if byte_count > MAX_TEXT_IMPORT_BYTES:
+    size_limit = MAX_SUBTITLE_IMPORT_BYTES if suffix in {".vtt", ".srt"} else MAX_TEXT_IMPORT_BYTES
+    if byte_count > size_limit:
         raise HTTPException(status_code=413, detail="text_file_too_large")
     text = req.text.removeprefix("\ufeff")
     if "\x00" in text:
@@ -826,20 +832,43 @@ async def import_text(req: ImportTextRequest) -> MeetingListItem:
 
     meeting_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
-    segments = [
-        TranscriptSegment(
-            id=str(uuid.uuid4()),
-            meeting_id=meeting_id,
-            start_time=0,
-            end_time=0,
-            text=part,
-            original_language="unknown",
-            confidence=1,
-            created_at=now,
-            sequence=sequence,
-        )
-        for sequence, part in enumerate(_split_import_text(text), 1)
-    ]
+    if suffix in {".vtt", ".srt"}:
+        from .reports.vtt import compress_subtitle_cues, parse_subtitle_transcript
+
+        raw_cues = parse_subtitle_transcript(text, ext=suffix)
+        cues = compress_subtitle_cues(raw_cues)
+        if not cues:
+            raise HTTPException(status_code=422, detail="invalid_text_file_content")
+        segments = [
+            TranscriptSegment(
+                id=str(uuid.uuid4()),
+                meeting_id=meeting_id,
+                start_time=cue["start_time"],
+                end_time=cue["end_time"],
+                text=cue["text"],
+                speaker_id=cue["speaker_id"],
+                original_language="unknown",
+                confidence=1,
+                created_at=now,
+                sequence=sequence,
+            )
+            for sequence, cue in enumerate(cues, 1)
+        ]
+    else:
+        segments = [
+            TranscriptSegment(
+                id=str(uuid.uuid4()),
+                meeting_id=meeting_id,
+                start_time=0,
+                end_time=0,
+                text=part,
+                original_language="unknown",
+                confidence=1,
+                created_at=now,
+                sequence=sequence,
+            )
+            for sequence, part in enumerate(_split_import_text(text), 1)
+        ]
     kind = req.summary_kind or await asyncio.to_thread(infer_summary_kind, segments)
     await app.state.final_summary_worker.enqueue_text_import(segments, filename, req.language, kind)
     return MeetingListItem(
@@ -1010,11 +1039,19 @@ async def generate_meeting_report(meeting_id: str, req: GenerateReportRequest | 
         client = OpenAICompatibleClient.from_env()
         if client is None:
             raise HTTPException(status_code=503, detail="No summary model is configured. Open model settings to configure one; only the transcript is available.")
+        extra_kwargs = {}
+        gen_params = inspect.signature(generate_report).parameters
+        if "fast_client" in gen_params:
+            fast_from_env = getattr(OpenAICompatibleClient, "from_env_fast", None)
+            extra_kwargs["fast_client"] = fast_from_env() if callable(fast_from_env) else None
+        if "checkpoint_dir" in gen_params:
+            ckpt_env = os.environ.get("MEETINGBRO_CHECKPOINT_DIR", "").strip()
+            extra_kwargs["checkpoint_dir"] = Path(ckpt_env) if ckpt_env else DEFAULT_CHECKPOINT_DIR
         progress = Progress(meeting_id)
         try:
             try:
                 document = await app.state.inference_coordinator.run(
-                    lambda: generate_report(segments, language=language, client=client, summary_kind=summary_kind, progress=progress))
+                    lambda: generate_report(segments, language=language, client=client, summary_kind=summary_kind, progress=progress, **extra_kwargs))
             except ReportGenerationError as exc:
                 detail = {'code': exc.code, 'message': str(exc)}
                 if exc.location:

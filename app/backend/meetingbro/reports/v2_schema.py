@@ -1,6 +1,7 @@
 """Versioned, finite report vocabulary. No model-authored HTML or CSS is executed."""
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from .svg import sanitize_svg
@@ -402,16 +403,303 @@ class MathSteps(Block):
         return self
 
 
+class QuizItem(Data):
+    label: LessonLabel = 'Q'
+    prompt: LessonText
+    target_highlight: str = Field(default='', max_length=160)
+    options: list[LessonLabel] = Field(min_length=2, max_length=5)
+    answer_index: int = Field(ge=0, le=4)
+    explanation: LessonText
+
+    @model_validator(mode='after')
+    def answer_bounds(self):
+        if self.answer_index >= len(self.options):
+            raise ValueError('Quiz answer_index must point to an existing option')
+        return self
+
+
+class QuizChoice(Block):
+    type: Literal['quiz_choice']
+    items: list[QuizItem] = Field(min_length=1, max_length=12)
+
+
+class WalkthroughStep(Data):
+    label: LessonLabel
+    content: LessonText
+    explanation: str = Field(default='', max_length=2400)
+    table_headers: list[str] = Field(default_factory=list, max_length=8)
+    table_rows: list[list[str]] = Field(default_factory=list, max_length=16)
+
+    @model_validator(mode='after')
+    def table_shape(self):
+        if self.table_rows:
+            if not self.table_headers:
+                raise ValueError('Walkthrough table_rows requires table_headers')
+            if any(len(row) != len(self.table_headers) for row in self.table_rows):
+                raise ValueError('Walkthrough table row width must match headers')
+        return self
+
+
+class StepWalkthrough(Block):
+    type: Literal['step_walkthrough']
+    mode: Literal['steps', 'modes'] = 'steps'
+    steps: list[WalkthroughStep] = Field(min_length=2, max_length=8)
+
+
+class CheckerOption(Data):
+    option_id: LayerId
+    label: LessonLabel
+
+
+class CheckerQuestion(Data):
+    id: LayerId
+    prompt: LessonText
+    options: list[CheckerOption] = Field(min_length=2, max_length=5)
+
+    @model_validator(mode='after')
+    def unique_options(self):
+        if len({opt.option_id for opt in self.options}) != len(self.options):
+            raise ValueError('Duplicate checker option_id')
+        return self
+
+
+class CheckerMatch(Data):
+    question_id: LayerId
+    option_id: LayerId
+
+
+class CheckerOutcome(Data):
+    matches: list[CheckerMatch] = Field(min_length=1, max_length=3)
+    tone: Literal['positive', 'warning', 'negative', 'neutral'] = 'neutral'
+    title: LessonLabel
+    detail: LessonText
+
+
+class CheckerDefaultOutcome(Data):
+    tone: Literal['positive', 'warning', 'negative', 'neutral'] = 'neutral'
+    title: LessonLabel
+    detail: LessonText
+
+
+class DecisionChecker(Block):
+    type: Literal['decision_checker']
+    questions: list[CheckerQuestion] = Field(min_length=1, max_length=3)
+    outcomes: list[CheckerOutcome] = Field(min_length=1, max_length=16)
+    default_outcome: CheckerDefaultOutcome
+
+    @model_validator(mode='after')
+    def rule_integrity(self):
+        question_options = {
+            q.id: {opt.option_id for opt in q.options}
+            for q in self.questions
+        }
+        if len(question_options) != len(self.questions):
+            raise ValueError('Duplicate checker question id')
+        for outcome in self.outcomes:
+            seen: set[str] = set()
+            for match in outcome.matches:
+                if match.question_id not in question_options:
+                    raise ValueError('Checker match references unknown question_id')
+                if match.option_id not in question_options[match.question_id]:
+                    raise ValueError('Checker match references unknown option_id')
+                if match.question_id in seen:
+                    raise ValueError('Duplicate question_id within checker outcome')
+                seen.add(match.question_id)
+        return self
+
+
+class CodeStateRow(Data):
+    name: LessonLabel
+    value: str = Field(min_length=1, max_length=240)
+    changed: bool = False
+
+
+class CodeStep(Data):
+    label: LessonLabel
+    active_lines: list[int] = Field(default_factory=list, max_length=24)
+    state_rows: list[CodeStateRow] = Field(default_factory=list, max_length=16)
+    table_headers: list[str] = Field(default_factory=list, max_length=8)
+    table_rows: list[list[str]] = Field(default_factory=list, max_length=16)
+    explanation: LessonText
+
+    @model_validator(mode='after')
+    def step_shape(self):
+        if any(line < 1 for line in self.active_lines):
+            raise ValueError('CodeStep active_lines must be >= 1')
+        if self.table_rows:
+            if not self.table_headers:
+                raise ValueError('CodeStep table_rows requires table_headers')
+            if any(len(row) != len(self.table_headers) for row in self.table_rows):
+                raise ValueError('CodeStep table row width must match headers')
+        return self
+
+
+class CodeWalkthrough(Block):
+    type: Literal['code_walkthrough']
+    code_language: str = Field(default='text', max_length=32)
+    code_lines: list[str] = Field(min_length=1, max_length=80)
+    steps: list[CodeStep] = Field(min_length=2, max_length=12)
+
+    @model_validator(mode='after')
+    def line_bounds(self):
+        total = len(self.code_lines)
+        if any(line > total for step in self.steps for line in step.active_lines):
+            raise ValueError('CodeWalkthrough active_lines cannot exceed code_lines length')
+        return self
+
+
+class RelationField(Data):
+    name: LessonLabel
+    role: Literal['pk', 'fk', 'pk_fk', 'attr'] = 'attr'
+    data_type: str = Field(default='', max_length=48)
+    ref_entity: str = Field(default='', max_length=64)
+    ref_field: str = Field(default='', max_length=120)
+
+    @model_validator(mode='after')
+    def ref_integrity(self):
+        if self.role in ('fk', 'pk_fk'):
+            if bool(self.ref_entity) != bool(self.ref_field):
+                raise ValueError('Foreign key ref_entity and ref_field must both be set or both empty')
+        elif self.ref_entity or self.ref_field:
+            raise ValueError('Only fk or pk_fk fields may specify ref_entity or ref_field')
+        return self
+
+
+class RelationEntity(Data):
+    id: LayerId
+    name: LessonLabel
+    badge: str = Field(default='', max_length=48)
+    fields: list[RelationField] = Field(min_length=1, max_length=16)
+
+
+class RelationLink(Data):
+    from_entity: LayerId
+    to_entity: LayerId
+    cardinality: str = Field(min_length=1, max_length=32)
+    label: str = Field(default='', max_length=120)
+
+
+class RelationStage(Data):
+    stage_id: LayerId
+    label: LessonLabel
+    explanation: LessonText
+    entities: list[RelationEntity] = Field(min_length=1, max_length=8)
+    relations: list[RelationLink] = Field(default_factory=list, max_length=16)
+
+    @model_validator(mode='after')
+    def stage_integrity(self):
+        entity_fields = {ent.id: {f.name for f in ent.fields} for ent in self.entities}
+        if len(entity_fields) != len(self.entities):
+            raise ValueError('Duplicate entity id in RelationStage')
+        for link in self.relations:
+            if link.from_entity not in entity_fields or link.to_entity not in entity_fields:
+                raise ValueError('RelationLink references unknown entity id')
+        for ent in self.entities:
+            for fld in ent.fields:
+                if fld.ref_entity:
+                    if fld.ref_entity not in entity_fields:
+                        raise ValueError('Foreign key ref_entity does not exist in stage entities')
+                    if fld.ref_field not in entity_fields[fld.ref_entity]:
+                        raise ValueError('Foreign key ref_field does not exist on target entity')
+        return self
+
+
+class RelationExplorer(Block):
+    type: Literal['relation_explorer']
+    stages: list[RelationStage] = Field(min_length=1, max_length=6)
+
+    @model_validator(mode='after')
+    def unique_stages(self):
+        if len({stage.stage_id for stage in self.stages}) != len(self.stages):
+            raise ValueError('Duplicate stage_id in RelationExplorer')
+        return self
+
+
+class SpotCandidate(Data):
+    id: LayerId
+    label: LessonLabel
+    is_bug: bool = False
+
+
+class SpotCase(Data):
+    label: LessonLabel = 'Case'
+    domain: Literal['code', 'english', 'config'] = 'code'
+    code_language: str = Field(default='', max_length=32)
+    prompt: LessonText
+    snippet: str = Field(min_length=1, max_length=2400)
+    candidates: list[SpotCandidate] = Field(min_length=2, max_length=6)
+    wrong_text: str = Field(min_length=1, max_length=2400)
+    error_highlight: str = Field(default='', max_length=240)
+    right_text: str = Field(min_length=1, max_length=2400)
+    fix_highlight: str = Field(default='', max_length=240)
+    error_reason: LessonText
+    fix_explanation: LessonText
+
+    @model_validator(mode='after')
+    def candidate_integrity(self):
+        if len({c.id for c in self.candidates}) != len(self.candidates):
+            raise ValueError('Duplicate SpotCandidate id')
+        if not any(c.is_bug for c in self.candidates):
+            raise ValueError('SpotCase must have at least one bug candidate')
+        return self
+
+
+class SpotAndFix(Block):
+    type: Literal['spot_and_fix']
+    cases: list[SpotCase] = Field(min_length=1, max_length=10)
+
+
+class ClozeBlank(Data):
+    id: LayerId
+    blank_type: Literal['text', 'bit_toggle'] = 'text'
+    label: str = Field(default='', max_length=64)
+    accepted_answers: list[str] = Field(min_length=1, max_length=8)
+    case_sensitive: bool = False
+    hint: str = Field(default='', max_length=240)
+    bit_labels: list[str] = Field(default_factory=list, max_length=16)
+
+    @model_validator(mode='after')
+    def blank_integrity(self):
+        if self.blank_type == 'bit_toggle':
+            if any(not re.fullmatch(r'[01]+', ans) for ans in self.accepted_answers):
+                raise ValueError('bit_toggle accepted_answers must consist only of 0 and 1')
+            if self.bit_labels and len(self.bit_labels) != len(self.accepted_answers[0]):
+                raise ValueError('bit_labels length must match accepted_answers[0] length')
+        return self
+
+
+class ClozeItem(Data):
+    label: LessonLabel = 'Practice'
+    mode: Literal['text', 'bit_toggle', 'mixed'] = 'text'
+    prompt: LessonText
+    word_bank: list[str] = Field(default_factory=list, max_length=16)
+    blanks: list[ClozeBlank] = Field(min_length=1, max_length=12)
+    explanation: LessonText
+
+    @model_validator(mode='after')
+    def unique_blanks(self):
+        if len({b.id for b in self.blanks}) != len(self.blanks):
+            raise ValueError('Duplicate ClozeBlank id')
+        return self
+
+
+class ClozePractice(Block):
+    type: Literal['cloze_practice']
+    items: list[ClozeItem] = Field(min_length=1, max_length=12)
+
+
 VisualBlock = Annotated[NoticeBoard | StepCards | FlowChain | Timeline | ComparisonCards | CorrectionDiff |
     RatingList | RubricBars | ConceptGrid | MetricComparison | DataTable | CalloutQuote | FlashcardQA |
-    VisualDiagram | ActionChecklist | LayeredExample | MathSteps, Field(discriminator='type')]
+    VisualDiagram | ActionChecklist | LayeredExample | MathSteps | QuizChoice | StepWalkthrough |
+    DecisionChecker | CodeWalkthrough | RelationExplorer | SpotAndFix | ClozePractice, Field(discriminator='type')]
 BLOCK_ADAPTER = TypeAdapter(VisualBlock)
 
 
 def fallback_block(raw) -> dict:
     """Salvage text, never raw markup, numbers used as layout, or broken SVG code."""
     excluded = {'type', 'source_refs', 'svg_markup', 'id', 'position', 'direction', 'tone', 'variant',
-                'diagram_kind', 'step_label', 'trend'}
+                'diagram_kind', 'step_label', 'trend', 'code_language', 'active_lines', 'stage_id',
+                'role', 'ref_entity', 'ref_field', 'from_entity', 'to_entity', 'domain', 'blank_type', 'mode'}
     def strings(value):
         if isinstance(value, str):
             yield value
@@ -436,7 +724,11 @@ class Part(Data):
     part_number: int = Field(ge=1)
     part_title: str
     part_subtitle: str = ''
-    blocks: list[VisualBlock] = Field(min_length=1, max_length=32)
+    unit_id: str = ''
+    unit_index: int | None = None
+    unit_title: str = ''
+    time_range: str = ''
+    blocks: list[VisualBlock] = Field(min_length=1, max_length=48)
 
     @model_validator(mode='before')
     @classmethod
@@ -480,12 +772,22 @@ class CoverageGap(Data):
     reason: str
 
 
+Archetype = Literal[
+    'lecture_knowledge', 'language_drill', 'exam_prep', 'seminar_debate',
+    'meeting_decision', 'general_recap',
+    'stem_problem_solving', 'concept_safety_lecture', 'lab_exam_admin',
+    'book_narrative_review', 'policy_stakeholder_talk', 'project_sync_ops',
+    'programming_tutorial', 'database_systems', 'computer_fundamentals',
+    'english_exam_prep', 'group_project_sync',
+]
+
+
 class SummaryReportV2(Data):
     schema_version: Literal['2.0'] = '2.0'
-    archetype: Literal['lecture_knowledge', 'language_drill', 'exam_prep', 'seminar_debate', 'meeting_decision', 'general_recap']
+    archetype: Archetype
     theme: Literal['ocean_blue', 'jade_teal', 'indigo_violet', 'amber_warm', 'slate_minimal']
     meta: Meta
-    parts: list[Part] = Field(min_length=1, max_length=128)
+    parts: list[Part] = Field(min_length=1, max_length=512)
     generation_method: Literal['llm'] = 'llm'
     language: Literal['zh', 'en', 'de'] = 'zh'
     summary_kind: Literal['meeting', 'lesson'] | None = None

@@ -8,6 +8,7 @@ import urllib.request
 
 import pytest
 
+from test_interactive_blocks import interactive_doc, interactive_sources
 from test_lesson_blocks import render_lesson
 from test_report_browser_interactions import CDP, chrome_binary
 from test_summary_v2 import scene, revision, Client
@@ -28,6 +29,8 @@ def test_v2_offline_browser_interactions_print_and_sandbox(tmp_path):
         paths[name] = path
     lesson = tmp_path / 'lesson.html'
     lesson.write_text(render_lesson())
+    interactive = tmp_path / 'interactive.html'
+    interactive.write_text(render_report(revision(interactive_doc()), interactive_sources()))
     frame = tmp_path / 'frame.html'
     frame.write_text('''<!doctype html><html><body style="margin:0"><iframe title="Report" sandbox="allow-scripts allow-modals"
         style="width:100%;height:640px;border:0" src="''' + paths['exam_prep'].as_uri() + '''"></iframe>
@@ -131,6 +134,80 @@ def test_v2_offline_browser_interactions_print_and_sandbox(tmp_path):
                       && [...document.querySelectorAll('.lesson-controls')]
                         .every(element => getComputedStyle(element).display === 'none')
                       && document.querySelector('[data-layer-note="1"]').textContent.includes('政府 · 解決 · 水貨客的 · 問題')
+                    """)
+                await cdp.call('Emulation.setEmulatedMedia', {'media': 'screen'})
+                assert not [e for e in cdp.events if e.get('method') == 'Runtime.exceptionThrown' or
+                            e.get('method') == 'Log.entryAdded' and 'Content Security Policy' in json.dumps(e)]
+                await visit(interactive)
+                assert await cdp.evaluate("""
+                    const deck = document.querySelector('[data-flashcard-deck]');
+                    const hintBtn = deck.querySelector('[data-flashcard-hint-btn]');
+                    const hintBox = deck.querySelector('[data-flashcard-hint]');
+                    const ansBtn = deck.querySelector('[data-flashcard-answer-btn]');
+                    const ansBox = deck.querySelector('[data-flashcard-answer]');
+                    const toggleAll = deck.querySelector('[data-flashcard-toggle-all]');
+                    const initHidden = hintBox.hidden && ansBox.hidden;
+                    hintBtn.click();
+                    const hintOpen = !hintBox.hidden;
+                    ansBtn.click();
+                    const oneOpen = !ansBox.hidden;
+                    toggleAll.click();
+                    const allOpen = [...deck.querySelectorAll('[data-flashcard-answer]')].every(el => !el.hidden);
+                    toggleAll.click();
+                    const allClosed = [...deck.querySelectorAll('[data-flashcard-answer]')].every(el => el.hidden);
+                    initHidden && hintOpen && oneOpen && allOpen && allClosed
+                    """)
+                assert await cdp.evaluate("""
+                    const quiz = document.querySelector('[data-quiz]');
+                    const item0 = quiz.querySelector('[data-quiz-item]');
+                    const wrongBtn = item0.querySelector('[data-quiz-option="0"]');
+                    const rightBtn = item0.querySelector('[data-quiz-option="1"]');
+                    const expl = item0.querySelector('[data-quiz-explanation]');
+                    wrongBtn.click();
+                    const wrongOk = wrongBtn.classList.contains('is-wrong') && expl.hidden;
+                    rightBtn.click();
+                    const rightOk = rightBtn.classList.contains('is-correct') && !expl.hidden;
+                    const tabs = [...quiz.querySelectorAll('[role="tab"]')];
+                    tabs[1].click();
+                    const switched = tabs[1].getAttribute('aria-selected') === 'true';
+                    wrongOk && rightOk && switched
+                    """)
+                assert await cdp.evaluate("""
+                    const wt = document.querySelector('[data-walkthrough]');
+                    const counter = wt.querySelector('[data-walkthrough-counter]');
+                    const nextBtn = wt.querySelector('[data-walkthrough-next]');
+                    const prevBtn = wt.querySelector('[data-walkthrough-prev]');
+                    const c1 = counter.textContent.trim();
+                    nextBtn.click();
+                    const c2 = counter.textContent.trim();
+                    prevBtn.click();
+                    const c3 = counter.textContent.trim();
+                    c1 === '1 / 3' && c2 === '2 / 3' && c3 === '1 / 3'
+                    """)
+                assert await cdp.evaluate("""
+                    const dc = document.querySelector('[data-decision-checker]');
+                    const q1 = dc.querySelector('[data-checker-question="absent"]');
+                    const q2 = dc.querySelector('[data-checker-question="deadline"]');
+                    q1.querySelector('[data-checker-option="yes"]').click();
+                    q2.querySelector('[data-checker-option="on_time"]').click();
+                    const shown1 = dc.querySelector('[data-checker-outcome]:not([hidden]) h4').textContent;
+                    q2.querySelector('[data-checker-option="late"]').click();
+                    const shown2 = dc.querySelector('[data-checker-outcome]:not([hidden]) h4').textContent;
+                    q1.querySelector('[data-checker-option="no"]').click();
+                    q2.querySelector('[data-checker-option="on_time"]').click();
+                    const shown3 = dc.querySelector('[data-checker-default]:not([hidden]) h4').textContent;
+                    shown1 === '符合重考資格' && shown2 === '逾期未申請' && shown3 === '需要補交文件'
+                    """)
+                await cdp.call('Emulation.setDeviceMetricsOverride', {'width': 390, 'height': 844, 'deviceScaleFactor': 1, 'mobile': True})
+                assert await cdp.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                await cdp.call('Emulation.clearDeviceMetricsOverride')
+                assert await cdp.evaluate("performance.getEntriesByType('resource').map(x=>x.name)") == []
+                await cdp.call('Emulation.setEmulatedMedia', {'media': 'print'})
+                assert await cdp.evaluate("""
+                    [...document.querySelectorAll('.flashcard-answer, .flashcard-hint, .quiz-feedback, .quiz-explanation, .checker-outcome, .checker-condition-print')]
+                      .every(el => getComputedStyle(el).display === 'block')
+                      && [...document.querySelectorAll('.flashcard-toolbar, .walkthrough-nav, .checker-pending')]
+                        .every(el => getComputedStyle(el).display === 'none')
                     """)
                 await cdp.call('Emulation.setEmulatedMedia', {'media': 'screen'})
                 assert not [e for e in cdp.events if e.get('method') == 'Runtime.exceptionThrown' or

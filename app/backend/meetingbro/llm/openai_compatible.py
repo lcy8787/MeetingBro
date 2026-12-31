@@ -305,6 +305,79 @@ class OpenAICompatibleClient:
             )
         )
 
+    @classmethod
+    def from_env_fast(cls) -> "OpenAICompatibleClient | None":
+        """Build an optional fast/cheap model client for inventory, repair, and header calls."""
+        _load_dotenv_if_present()
+        fast_model = (os.environ.get("MEETINGBRO_FAST_LLM_MODEL") or "").strip()
+        if not fast_model:
+            return None
+
+        base_url = (
+            os.environ.get("MEETINGBRO_FAST_LLM_BASE_URL")
+            or os.environ.get("MEETINGBRO_LLM_BASE_URL", "")
+        ).strip()
+        provider = (
+            os.environ.get("MEETINGBRO_FAST_LLM_PROVIDER")
+            or os.environ.get("MEETINGBRO_LLM_PROVIDER", "")
+        ).strip()
+        api_key = (
+            os.environ.get("MEETINGBRO_FAST_LLM_API_KEY")
+            or os.environ.get("MEETINGBRO_LLM_API_KEY", "")
+        )
+        lm_studio = uses_lm_studio(base_url, provider)
+        if lm_studio:
+            api_key = api_key.strip()
+            base_url = lm_studio_base_url(base_url, allow_custom_port=True)
+            if base_url is None:
+                return None
+        else:
+            longcat_key = os.environ.get("LONGCAT_API_KEY")
+            api_key = api_key or longcat_key
+            if not api_key and base_url and is_local_ollama_url(base_url):
+                api_key = "ollama"
+            if not api_key:
+                return None
+            base_url = base_url or (
+                "https://api.longcat.chat/openai" if longcat_key else "https://api.openai.com"
+            )
+
+        default_timeout = 180.0 if lm_studio else 45.0
+        raw_timeout = os.environ.get("MEETINGBRO_FAST_LLM_TIMEOUT_SECONDS") or os.environ.get("MEETINGBRO_LLM_TIMEOUT_SECONDS")
+        try:
+            timeout = float(raw_timeout) if raw_timeout is not None else default_timeout
+        except ValueError:
+            timeout = default_timeout
+        if not math.isfinite(timeout) or timeout <= 0:
+            timeout = default_timeout
+        timeout = min(600.0, max(1.0, timeout))
+
+        raw_max_output = os.environ.get("MEETINGBRO_FAST_LLM_MAX_OUTPUT_TOKENS") or os.environ.get("MEETINGBRO_LLM_MAX_OUTPUT_TOKENS", "0")
+        try:
+            max_output = max(0, int(raw_max_output))
+        except ValueError:
+            max_output = 0
+        try:
+            max_attempts = min(3, max(1, int(os.environ.get("MEETINGBRO_LLM_MAX_ATTEMPTS", "2"))))
+        except ValueError:
+            max_attempts = 2
+        try:
+            backoff = max(0.0, min(5.0, float(os.environ.get("MEETINGBRO_LLM_RETRY_BACKOFF_SECONDS", "0.5"))))
+        except ValueError:
+            backoff = 0.5
+        return cls(
+            OpenAICompatibleConfig(
+                api_key=api_key,
+                base_url=base_url.rstrip("/"),
+                model=fast_model,
+                timeout_seconds=timeout,
+                max_output_tokens=max_output,
+                max_attempts=max_attempts,
+                retry_backoff_seconds=backoff,
+                provider=provider,
+            )
+        )
+
     @property
     def model(self) -> str:
         return self._cfg.model
@@ -314,7 +387,9 @@ class OpenAICompatibleClient:
         """Bound for one completion; reasoning-disabled OpenRouter models can emit long JSON."""
         if self._cfg.max_output_tokens > 0:
             return self._cfg.max_output_tokens
-        if urlparse(self._cfg.base_url).hostname == "openrouter.ai":
+        host = (urlparse(self._cfg.base_url).hostname or "").casefold()
+        model = self._cfg.model.casefold()
+        if host == "openrouter.ai" or any(name in model for name in ("gemini", "claude", "deepseek", "gpt-4o", "gpt-4.1", "qwen")):
             return 12000
         return 7200
 
