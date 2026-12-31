@@ -192,3 +192,131 @@ def test_legacy_regeneration_sets_kind_when_report_is_saved(text_import_backend,
         assert generated_kinds == ["meeting", "meeting"]
 
     asyncio.run(exercise())
+
+
+def test_vtt_and_srt_import_compress_cues_and_keep_real_timestamps(text_import_backend):
+    from meetingbro.reports.figures import recording_line
+    from meetingbro.reports.v2_schema import SummaryReportV2
+    from meetingbro.reports.v2_validation import validate_v2
+
+    vtt = (
+        "WEBVTT\n\n"
+        "NOTE internal comment\n\n"
+        "00:00:05.000 --> 00:00:08.000\n"
+        "<v Teacher>同學今日學</v>\n\n"
+        "00:00:08.500 --> 00:00:12.000\n"
+        "<v Teacher>語法同病句修改。</v>\n\n"
+        "00:02:10.000 --> 00:02:15.000\n"
+        "<v Student>請問定語點樣判斷？</v>\n"
+    )
+    srt = (
+        "1\n"
+        "00:00:03,200 --> 00:00:05,500\n"
+        "<i>Hello team</i>\n\n"
+        "2\n"
+        "00:00:06,000 --> 00:00:09,000\n"
+        "let us review budget.\n"
+    )
+
+    async def exercise():
+        vtt_meeting = await main.import_text(ImportTextRequest(filename="lecture.vtt", text=vtt, language="zh"))
+        assert vtt_meeting.summary_kind == "lesson"
+        vtt_segments = await main.list_transcript(vtt_meeting.id)
+        assert len(vtt_segments) == 2
+        assert vtt_segments[0].speaker_id == "Teacher"
+        assert vtt_segments[0].start_time == 5.0
+        assert vtt_segments[0].end_time == 12.0
+        assert vtt_segments[0].text == "同學今日學語法同病句修改。"
+        assert vtt_segments[1].speaker_id == "Student"
+        assert vtt_segments[1].start_time == 130.0
+
+        # Real timestamps produce MM:SS citation labels and chapter jump links
+        raw = dict(
+            schema_version="2.0",
+            archetype="language_drill",
+            theme="jade_teal",
+            meta=dict(icon="語", category="課堂", title="語法課", lead=""),
+            parts=[
+                dict(
+                    part_id="p1",
+                    part_number=1,
+                    part_title="病句簡介",
+                    blocks=[
+                        dict(
+                            type="callout_quote",
+                            label="",
+                            headline="病句修改",
+                            body="今日學病句修改。",
+                            variant="neutral",
+                            source_refs=[dict(segment_id=vtt_segments[0].id, quote="語法同病句修改。")],
+                        )
+                    ],
+                ),
+                dict(
+                    part_id="p2",
+                    part_number=2,
+                    part_title="學生發問",
+                    blocks=[
+                        dict(
+                            type="callout_quote",
+                            label="",
+                            headline="定語判斷",
+                            body="學生問定語點樣判斷。",
+                            variant="neutral",
+                            source_refs=[dict(segment_id=vtt_segments[1].id, quote="請問定語點樣判斷？")],
+                        )
+                    ],
+                ),
+            ],
+        )
+        doc = validate_v2(
+            raw,
+            [(s.id, s.text) for s in vtt_segments],
+            {s.id: s for s in vtt_segments},
+            "zh",
+            lambda *_: None,
+            strict_sources=True,
+        )
+        assert doc.parts[0].blocks[0].source_refs[0].timestamp_label == "00:05"
+        assert doc.parts[1].blocks[0].source_refs[0].timestamp_label == "02:10"
+        line = recording_line(doc.parts, {s.id: s for s in vtt_segments})
+        assert "00:05" in line and "02:10" in line and "#chapter-1" in line
+
+        srt_meeting = await main.import_text(ImportTextRequest(filename="sync.srt", text=srt, language="en"))
+        srt_segments = await main.list_transcript(srt_meeting.id)
+        assert len(srt_segments) == 1
+        assert srt_segments[0].start_time == 3.2
+        assert srt_segments[0].end_time == 9.0
+        assert srt_segments[0].text == "Hello team let us review budget."
+
+        with pytest.raises(HTTPException) as err:
+            await main.import_text(ImportTextRequest(filename="broken.vtt", text="WEBVTT\n\nno cues here"))
+        assert err.value.status_code == 422
+
+    asyncio.run(exercise())
+
+
+def test_teams_split_voice_tags_keep_speaker_and_cjk_spacing():
+    from meetingbro.reports.vtt import compress_subtitle_cues, parse_subtitle_transcript
+
+    teams_vtt = (
+        "WEBVTT\n\n"
+        "id-1/0\n"
+        "00:03:46.758 --> 00:03:51.339\n"
+        "<v Mr Ming Ho CHEUNG>OK，\n"
+        "你哋儘量去做啦你Part\n\n"
+        "id-1/1\n"
+        "00:03:51.339 --> 00:03:57.598\n"
+        "B裡邊叫你去arrange個argument啦。</v>\n"
+    )
+    raw = parse_subtitle_transcript(teams_vtt, ext=".vtt")
+    assert len(raw) == 2
+    assert raw[0]["speaker_id"] == "Mr Ming Ho CHEUNG"
+    assert raw[1]["speaker_id"] == "Mr Ming Ho CHEUNG"
+    assert raw[0]["text"] == "OK，你哋儘量去做啦你Part"
+    merged = compress_subtitle_cues(raw)
+    assert len(merged) == 1
+    assert merged[0]["speaker_id"] == "Mr Ming Ho CHEUNG"
+    assert merged[0]["start_time"] == 226.758
+    assert merged[0]["end_time"] == 237.598
+    assert "OK，你哋儘量去做啦你Part B裡邊" in merged[0]["text"]

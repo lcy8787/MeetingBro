@@ -36,8 +36,9 @@ def test_scene_selection(text, kind):
 
 def test_no_practice_contract_or_routes():
     assert not any('exercises' in path for path in main.app.openapi()['paths'])
-    for schema in (SCHEMA, MEETING_SCHEMA, SUMMARY_SCHEMA):
-        assert 'flashcard' not in json.dumps(schema).lower()
+    assert 'flashcard' not in json.dumps(MEETING_SCHEMA).lower()
+    assert 'flashcard' in json.dumps(SCHEMA).lower()
+    assert 'flashcard' in json.dumps(SUMMARY_SCHEMA).lower()
 
 
 def test_progress_interpolates_inside_real_work_then_cleans_up(monkeypatch):
@@ -123,7 +124,9 @@ def test_readable_summary_in_both_modes():
     assert report.document.coverage == 'complete'
     assert '<table>' in html and 'class="timeline"' in html and '<svg class="route"' in html
     assert html.count('<svg class="bar"') == 6 and 'class="insight"' in html
-    assert '<button' not in html and '<details' not in html and '<nav' not in html
+    markup_only = html.split('<script>', 1)[0]
+    assert 'class="toolbar"' not in markup_only and '<details' not in markup_only and '<nav' not in markup_only
+    assert 'class="quiz-item"' not in markup_only and 'class="flashcard"' not in markup_only
     report.document.warnings = ['找不到逐字稿來源']
     report.document.meta.title = '冇逐字稿做證據'
     html = render_report(report, [])
@@ -165,9 +168,10 @@ def test_chapter_timeline_follows_recorded_passages_and_never_guesses_import_tim
     rows[1].text = '`00:52` **嘉欣**：' + rows[1].text
     rows[4].text = '時間 09:20\n[1:03:02] 志明：' + rows[4].text
     html = render_report(report, rows)
-    assert '<time>00:52</time>' in html and '<time>1:03:02</time>' in html
+    assert '<time>00:52</time>' in html and '<time>01:03:02</time>' in html
     rows[1].text += rows[1].text
-    assert '<time>' not in render_report(report, rows)
+    main_html = render_report(report, rows).split('<main', 1)[1]
+    assert '<time>' not in main_html and 'class="recording-line"' not in main_html
 
 
 def test_hide_only_editorial_notes():

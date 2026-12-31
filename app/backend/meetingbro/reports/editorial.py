@@ -29,8 +29,6 @@ def clean_titles(doc):
     for part in doc.parts:
         blocks = []
         for block in part.blocks:
-            if block.type == 'flashcard_qa':
-                continue
             fields = {name: reader_text(getattr(block, name))
                       for name in ('title', 'context', 'insight', 'label', 'headline', 'body', 'footnote')
                       if isinstance(getattr(block, name, None), str)}
@@ -40,8 +38,12 @@ def clean_titles(doc):
         if not blocks:
             continue
         title = reader_text(part.part_title) or next((b.title for b in blocks if b.title), '')
-        parts.append(part.model_copy(update=dict(part_title=title, part_subtitle=reader_text(part.part_subtitle),
-                                                blocks=blocks)))
+        parts.append(part.model_copy(update=dict(
+            part_title=title,
+            part_subtitle=reader_text(part.part_subtitle),
+            unit_title=reader_text(part.unit_title),
+            blocks=blocks,
+        )))
     meta = doc.meta
     title = reader_text(meta.title) or next((p.part_title for p in parts if p.part_title), '')
     hero = meta.hero_callout

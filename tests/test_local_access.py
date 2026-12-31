@@ -62,7 +62,13 @@ def test_exports_are_contained_unless_authorized_by_the_desktop(client, monkeypa
     root.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    (root / "elsewhere").symlink_to(outside, target_is_directory=True)
+    requests = [{"export_root": str(outside)}, {"export_dir": "../outside/new"}]
+    try:
+        (root / "elsewhere").symlink_to(outside, target_is_directory=True)
+        requests.append({"export_dir": "elsewhere/new"})
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
     monkeypatch.setenv("MEETINGBRO_EXPORT_ROOT", str(root))
     monkeypatch.setenv("MEETINGBRO_EXPORT_TOKEN", EXPORT_TOKEN)
     storage = Storage(tmp_path / "export.sqlite")
@@ -70,7 +76,7 @@ def test_exports_are_contained_unless_authorized_by_the_desktop(client, monkeypa
         storage.create_meeting("m")
         monkeypatch.setattr(main.app.state, "storage", storage, raising=False)
         route = "/meetings/m/export"
-        for request in [{"export_root": str(outside)}, {"export_dir": "../outside/new"}, {"export_dir": "elsewhere/new"}]:
+        for request in requests:
             rejected = client.post(route, headers=AUTH, json=request)
             assert rejected.status_code == 400
         assert not list(outside.iterdir())

@@ -144,7 +144,11 @@ def test_schema_and_summary_variants():
         for block in payload['parts'][0]['blocks']:
             variants.add(BLOCK_ADAPTER.validate_python(block).type)
     assert len(variants) == 14
-    assert 'Flashcard' not in json.dumps(SCHEMA)
+    schema_json = json.dumps(SCHEMA)
+    assert 'FlashcardQA' in schema_json
+    assert 'QuizChoice' in schema_json
+    assert 'StepWalkthrough' in schema_json
+    assert 'DecisionChecker' in schema_json
     # Strict provider output uses every declared field, but model input can omit defaults.
     def check(node):
         if isinstance(node, dict):

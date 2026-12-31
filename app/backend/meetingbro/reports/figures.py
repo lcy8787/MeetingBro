@@ -2,6 +2,7 @@
 from html import escape
 import re
 from decimal import Decimal
+from .vtt import format_clock_label
 
 # Accept only complete, non-negative scalar values. A range, date, estimate,
 # rate with a different denominator or mixed unit stays as text.
@@ -97,7 +98,7 @@ def flow_html(block):
 
 # Imported Markdown uses one time code per speaker turn. Never use the
 # zero-valued segment clock of an import or a time mentioned in ordinary prose.
-_TURN = re.compile(r"^[ \t]*(?:`(\d{1,3}:[0-5]\d(?::[0-5]\d)?)`|\[(\d{1,3}:[0-5]\d(?::[0-5]\d)?)\])(?=\s)", re.M)
+_TURN = re.compile(r"^[ \t]*(?:`(\d+:[0-5]\d(?::[0-5]\d)?)`|\[(\d+:[0-5]\d(?::[0-5]\d)?)\])(?=\s)", re.M)
 
 
 def _recording_time(ref, sources):
@@ -109,6 +110,8 @@ def _recording_time(ref, sources):
         return None
     if not source.source_filename:
         return int(source.start_time) if 0 <= source.start_time < source.end_time else None
+    if source.source_filename.lower().endswith(('.vtt', '.srt')) and 0 <= source.start_time < source.end_time:
+        return int(source.start_time)
     if source.text.find(ref.quote, offset + 1) >= 0:
         return None
     previous = None
@@ -138,7 +141,6 @@ def recording_line(parts, sources):
         return ''
     rows = []
     for time, i, title in sorted(chapters):
-        minutes, seconds = divmod(time, 60)
-        label = f'{minutes:02d}:{seconds:02d}' if minutes < 60 else f'{minutes//60}:{minutes%60:02d}:{seconds:02d}'
+        label = format_clock_label(time)
         rows.append(f'<li><a href="#chapter-{i}"><time>{label}</time>{escape(title)}</a></li>')
     return '<ol class="recording-line">' + ''.join(rows) + '</ol>'

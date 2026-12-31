@@ -7,26 +7,58 @@ from pydantic import ValidationError
 from .editorial import clean_titles
 from .errors import ReportValidationError, validation_at
 from .v2_schema import SummaryReportV2, BLOCK_ADAPTER, LayeredExample, SourceRef, fallback_block
+from .vtt import format_clock_label
 
 
 # Presentation metadata may contain structural indices, not factual quantities.
 STRUCTURAL = {'schema_version', 'type', 'columns', 'part_number', 'part_id', 'id', 'position', 'direction',
               'tone', 'variant', 'diagram_kind', 'step_label', 'trend', 'source_refs', 'max_level',
-              'level', 'percentage', 'svg_markup', 'error_highlight', 'fix_highlight', 'layer', 'plot'}
+              'level', 'percentage', 'svg_markup', 'error_highlight', 'fix_highlight', 'layer', 'plot',
+              'answer_index', 'mode', 'question_id', 'option_id', 'matches',
+              'unit_id', 'unit_index', 'time_range', 'code_language', 'active_lines', 'changed',
+              'stage_id', 'role', 'ref_entity', 'ref_field', 'cardinality', 'from_entity', 'to_entity',
+              'domain', 'is_bug', 'blank_type', 'case_sensitive', 'bit_labels'}
+
+BLOCK_EXEMPT_NUMERAL_FIELDS = {
+    'code_walkthrough': {'code_lines', 'state_rows', 'table_headers', 'table_rows'},
+    'relation_explorer': {'data_type', 'cardinality', 'fields', 'relations'},
+    'spot_and_fix': {'snippet', 'wrong_text', 'right_text', 'candidates'},
+    'cloze_practice': {'accepted_answers', 'word_bank', 'blanks'},
+}
+
+_BINARY_TRUTH_CELL_RE = re.compile(r'^[01TFtf\s|&^!~¬∧∨→↔()-]+$')
 
 
-def content_text(value):
+def content_text(value, *, skip_keys=()):
     if isinstance(value, str):
         yield value
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         yield f'{value:g}'
     elif isinstance(value, list):
         for item in value:
-            yield from content_text(item)
+            yield from content_text(item, skip_keys=skip_keys)
     elif isinstance(value, dict):
         for key, item in value.items():
-            if key not in STRUCTURAL and (key != 'layers' or not all(isinstance(layer, str) for layer in item)):
-                yield from content_text(item)
+            if key not in STRUCTURAL and key not in skip_keys and (
+                    key != 'layers' or not all(isinstance(layer, str) for layer in item)):
+                yield from content_text(item, skip_keys=skip_keys)
+
+
+def _block_content_claims(block):
+    skip = BLOCK_EXEMPT_NUMERAL_FIELDS.get(block.type, ())
+    data = block.model_dump()
+    if block.type == 'step_walkthrough':
+        for step in data.get('steps', []):
+            if isinstance(step, dict) and isinstance(step.get('table_rows'), list):
+                step['table_rows'] = [
+                    [
+                        cell for cell in row
+                        if not (isinstance(cell, str) and _BINARY_TRUTH_CELL_RE.fullmatch(cell.strip()))
+                    ]
+                    for row in step['table_rows']
+                    if isinstance(row, list)
+                ]
+    return content_text(data, skip_keys=skip)
 
 
 _QUOTE_PUNCT = str.maketrans('，。！？；：（）', ',.!?;:()')
@@ -66,10 +98,28 @@ def _ground_polynomial(block, evidence):
         raise ReportValidationError('Polynomial is absent from transcripts', code='unsupported_report_claim')
 
 
+_CANTONESE_TO_WRITTEN = str.maketrans({
+    '嘅': '的', '係': '是', '喺': '在', '唔': '不', '佢': '他', '哋': '們',
+    '啲': '些', '咗': '了', '緊': '著', '冇': '沒', '嚟': '來', '畀': '給',
+})
+_STRIP_PUNCT_RE = re.compile(r'[\s，。！？；：、（）「」『』“”‘’"\'.,!?;:()\-—]+')
+
+
+def _layered_excerpt_matches(sentence: str, quote: str) -> bool:
+    if source_excerpt(sentence, quote) is not None:
+        return True
+    norm_sentence = _STRIP_PUNCT_RE.sub('', sentence.translate(_CANTONESE_TO_WRITTEN)).casefold()
+    norm_quote = _STRIP_PUNCT_RE.sub('', quote.translate(_CANTONESE_TO_WRITTEN)).casefold()
+    return bool(norm_sentence) and norm_sentence in norm_quote
+
+
 def is_practice_type(block_type):
-    return isinstance(block_type, str) and any(
-        name in block_type.casefold() for name in ('flashcard', 'quiz', 'exercise', 'practice', 'recall_prompt')
-    )
+    if not isinstance(block_type, str):
+        return False
+    lowered = block_type.casefold()
+    if lowered in {'flashcard_qa', 'quiz_choice', 'cloze_practice', 'spot_and_fix', 'code_walkthrough', 'relation_explorer'}:
+        return False
+    return any(name in lowered for name in ('exercise', 'practice', 'recall_prompt'))
 
 
 def _combine_layered_examples(blocks):
@@ -171,7 +221,13 @@ def validate_v2(payload, chunk, metadata, language, validate_text, *, strict_sou
                     else:
                         ref.quote = sources[ref.segment_id].strip()
                     segment = metadata[ref.segment_id]
-                    ref.timestamp_label = segment.source_filename or f'{int(segment.start_time // 60):02d}:{int(segment.start_time % 60):02d}'
+                    is_subtitle = bool(segment.source_filename and segment.source_filename.lower().endswith(('.vtt', '.srt')))
+                    has_clock = 0 <= segment.start_time < segment.end_time
+                    ref.timestamp_label = (
+                        format_clock_label(segment.start_time)
+                        if ((is_subtitle and has_clock) or not segment.source_filename)
+                        else segment.source_filename
+                    )
                 cited_text = sources
                 if strict_sources:
                     cited_text = {}
@@ -191,12 +247,12 @@ def validate_v2(payload, chunk, metadata, language, validate_text, *, strict_sou
                             setattr(block, field, '')
                             omitted.append(f'{path}.{field}')
                     # Validate fields separately: joining adjacent labels can create a new spoken number.
-                    for claim in content_text(block.model_dump()):
+                    for claim in _block_content_claims(block):
                         validate_text(claim, ids, cited_text)
                     if block.type == 'layered_example':
                         for example in block.examples:
                             sentence = ''.join(word.text for word in example.words)
-                            if not any(source_excerpt(sentence, ref.quote) is not None for ref in block.source_refs):
+                            if not any(_layered_excerpt_matches(sentence, ref.quote) for ref in block.source_refs):
                                 raise ReportValidationError('Layered example is absent from its excerpts',
                                                             code='unsupported_report_claim')
                     if block.type == 'math_steps':
